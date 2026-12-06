@@ -17,6 +17,7 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env                  # macOS/Linux: cp .env.example .env   then put your GROQ_API_KEY in .env
 python -m internscout.agent "How many remote AI internships are there?"
+python -m internscout.chat                # multi-turn chat (add --trace to see each step)
 python -m internscout.evals
 python -m internscout.refresh_data      # optional: pull the latest listings
 pytest                                  # offline tests, uses a fake LLM (no API key needed)

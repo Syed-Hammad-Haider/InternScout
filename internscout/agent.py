@@ -112,9 +112,11 @@ def make_client():
     from openai import OpenAI
 
     load_dotenv()  # reads GROQ_API_KEY from .env if present
+    if not os.getenv("GROQ_API_KEY"):
+        raise RuntimeError("GROQ_API_KEY is not set. Copy .env.example to .env and put your Groq key in it.")
     # Groq speaks the OpenAI API format, so the same SDK works for both.
     # max_retries=0: the SDK would otherwise retry 429s silently; we do it ourselves so it's traced
-    return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1",
+    return OpenAI(api_key=os.getenv("GROQ_API_KEY"), base_url="https://api.groq.com/openai/v1",
                   max_retries=0, timeout=60)
 
 
@@ -134,7 +136,9 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None, trac
                "malformed_calls": sum(s["malformed"] for s in trace)}
         tracer.log("run_end", stopped_reason=stopped_reason, usage=out["usage"], malformed_calls=out["malformed_calls"],
                    answer_chars=len(answer), ms=_ms(run_t0))
-        return {**out, "trace_path": str(tracer.path), "events": tracer.events}
+        messages.append({"role": "assistant", "content": answer})
+        # `messages` (minus the system prompt) is the conversation so far: pass it back as `history`
+        return {**out, "trace_path": str(tracer.path), "events": tracer.events, "messages": messages[1:]}
 
     def stop(reason):
         return finish(STOP_MESSAGES[reason].format(**usage.as_dict()), stopped_reason=reason)
