@@ -99,8 +99,8 @@ def test_cli_flags_set_the_budget(monkeypatch, capsys):
 
     def fake_run_agent(question, budget):
         seen["budget"] = budget
-        return {"answer": "ok", "trace": [], "stopped_reason": None, "malformed_calls": 0,
-                "usage": {"steps": 1, "total_tokens": 10, "cost_usd": 0.0}}
+        return {"answer": "ok", "trace": [], "stopped_reason": None, "malformed_calls": 0, "events": [],
+                "trace_path": "x.jsonl", "usage": {"steps": 1, "total_tokens": 10, "cost_usd": 0.0}}
 
     monkeypatch.setattr("internscout.agent.run_agent", fake_run_agent)
     main(["--max-steps", "2", "--max-tokens", "500", "--max-cost", "0.002", "hello"])

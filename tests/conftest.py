@@ -1,6 +1,7 @@
-"""Shared test setup. Two rules for every test:
+"""Shared test setup. Rules for every test:
 1. No network: any attempt to open a socket fails the test.
 2. Fresh state: the in-memory shortlist is emptied and no real API key is visible.
+3. Traces go to a temporary folder, never the repo's traces/.
 """
 import socket
 
@@ -15,6 +16,13 @@ def no_network(monkeypatch):
         raise RuntimeError("Tests must not use the network (use FakeLLM instead)")
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture(autouse=True)
+def trace_tmp(monkeypatch, tmp_path):
+    d = tmp_path / "traces"
+    monkeypatch.setenv("INTERNSCOUT_TRACE_DIR", str(d))
+    return d
 
 
 @pytest.fixture(autouse=True)

@@ -6,17 +6,22 @@ Every step goes into `trace` so we can debug and evaluate it.
 Each run has a Budget: max steps, max tokens and max cost. When one is used up the
 agent stops cleanly with a short message and `stopped_reason`, instead of running on.
 
+Every model call and tool call is also logged to traces/<run_id>.jsonl (see tracing.py).
+
 Run:  put GROQ_API_KEY in .env (see .env.example), then
       python -m internscout.agent "Newest remote AI internships?"
+      python -m internscout.agent --trace "AI internships in Texas"     (print the trace too)
       python -m internscout.agent --max-tokens 4000 "How many quant internships?"
 Tests pass a fake client instead (internscout/fake_llm.py), so they never call the network.
 """
 import argparse
 import json
 import os
-from dataclasses import dataclass
+import time
+from dataclasses import asdict, dataclass
 
 from .tools import TOOL_SCHEMAS, call_tool
+from .tracing import Tracer, format_trace
 
 SYSTEM = (
     "You are InternScout, helping a student find Summer 2027 US internships. "
@@ -47,6 +52,11 @@ class Budget:
 MAX_STEPS = Budget().max_steps
 
 
+def cost_usd(model, prompt_tokens, completion_tokens):
+    price_in, price_out = PRICES.get(model, FALLBACK_PRICE)
+    return (prompt_tokens * price_in + completion_tokens * price_out) / 1_000_000
+
+
 @dataclass
 class Usage:
     model: str = MODEL
@@ -60,14 +70,16 @@ class Usage:
 
     @property
     def cost_usd(self):
-        price_in, price_out = PRICES.get(self.model, FALLBACK_PRICE)
-        return (self.prompt_tokens * price_in + self.completion_tokens * price_out) / 1_000_000
+        return cost_usd(self.model, self.prompt_tokens, self.completion_tokens)
 
     def add(self, resp):
+        """Count one model call. Returns this call's (prompt_tokens, completion_tokens)."""
         self.steps += 1
         u = getattr(resp, "usage", None)  # some providers omit usage; count it as 0
-        self.prompt_tokens += getattr(u, "prompt_tokens", 0) or 0
-        self.completion_tokens += getattr(u, "completion_tokens", 0) or 0
+        p, c = getattr(u, "prompt_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0
+        self.prompt_tokens += p
+        self.completion_tokens += c
+        return p, c
 
     def over(self, budget):
         """Name of the first limit that is used up, or None."""
@@ -100,24 +112,34 @@ def make_client():
     return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1")
 
 
-def run_agent(user_msg, client=None, history=None, budget=None, model=None):
+def run_agent(user_msg, client=None, history=None, budget=None, model=None, tracer=None):
     client = client or make_client()
     budget = budget or Budget()
     usage = Usage(model=model or MODEL)
+    tracer = tracer or Tracer()
     messages = [{"role": "system", "content": SYSTEM}] + (history or []) + [{"role": "user", "content": user_msg}]
-    trace = []
+    trace = []  # tool steps with full results (the evals grade these)
+    run_t0 = time.perf_counter()
+    tracer.log("run_start", question=user_msg, model=usage.model, budget=asdict(budget), history_messages=len(history or []))
 
     def finish(answer, stopped_reason=None):
-        return {"answer": answer, "trace": trace, "stopped_reason": stopped_reason, "usage": usage.as_dict(),
-                "malformed_calls": sum(s["malformed"] for s in trace)}
+        out = {"answer": answer, "trace": trace, "stopped_reason": stopped_reason, "usage": usage.as_dict(),
+               "malformed_calls": sum(s["malformed"] for s in trace)}
+        tracer.log("run_end", stopped_reason=stopped_reason, usage=out["usage"], malformed_calls=out["malformed_calls"],
+                   answer_chars=len(answer), ms=_ms(run_t0))
+        return {**out, "trace_path": str(tracer.path), "events": tracer.events}
 
     def stop(reason):
         return finish(STOP_MESSAGES[reason].format(**usage.as_dict()), stopped_reason=reason)
 
     for _ in range(budget.max_steps):
+        t0 = time.perf_counter()
         resp = client.chat.completions.create(model=usage.model, messages=messages, tools=TOOL_SCHEMAS, temperature=0)
-        usage.add(resp)
+        p_tok, c_tok = usage.add(resp)
         msg = resp.choices[0].message
+        tracer.log("model", step=usage.steps, ms=_ms(t0), prompt_tokens=p_tok, completion_tokens=c_tok,
+                   cost_usd=round(cost_usd(usage.model, p_tok, c_tok), 8),
+                   tool_calls=[tc.function.name for tc in msg.tool_calls or []], answer_chars=len(msg.content or ""))
         if not msg.tool_calls:  # the model is done and answers in text: keep the answer even if at the limit
             return finish(msg.content or "")
         if reason := usage.over(budget):  # out of budget: don't run more tools or call the model again
@@ -126,13 +148,23 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None):
                          "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
         for tc in msg.tool_calls:
             name = tc.function.name
+            t0 = time.perf_counter()
             try:  # validates the arguments first; bad ones come back as an error, not a crash
                 args, result, malformed = call_tool(name, tc.function.arguments)
             except Exception as e:  # the tool itself failed (retries come in a later step)
                 args, result, malformed = tc.function.arguments, {"error": f"{name} failed: {e}"}, False
-            trace.append({"tool": name, "args": args, "result": result, "malformed": malformed})
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
+            content = json.dumps(result)
+            step = {"tool": name, "args": args, "result": result, "malformed": malformed,
+                    "ms": _ms(t0), "result_chars": len(content)}
+            trace.append(step)
+            tracer.log("tool", step=usage.steps, tool=name, args=args, result_chars=len(content), ms=step["ms"],
+                       malformed=malformed, error=result.get("error") if isinstance(result, dict) else None)
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
     return stop("max_steps")
+
+
+def _ms(t0):
+    return round((time.perf_counter() - t0) * 1000, 2)
 
 
 def main(argv=None):
@@ -141,16 +173,17 @@ def main(argv=None):
     p.add_argument("--max-steps", type=int, default=Budget.max_steps)
     p.add_argument("--max-tokens", type=int, default=Budget.max_tokens)
     p.add_argument("--max-cost", type=float, default=Budget.max_cost_usd, help="USD per run")
+    p.add_argument("--trace", action="store_true", help="print every step (also saved to traces/)")
     a = p.parse_args(argv)
     out = run_agent(" ".join(a.question) or "Show me the newest AI engineer internships",
                     budget=Budget(a.max_steps, a.max_tokens, a.max_cost))
-    for step in out["trace"]:
-        flag = "  [MALFORMED]" if step["malformed"] else ""
-        print(f"-> {step['tool']}({step['args']}) = {json.dumps(step['result'])[:300]}{flag}")
-    print("\nAGENT:", out["answer"])
+    if a.trace:
+        print(format_trace(out["events"]) + "\n")
+    print("AGENT:", out["answer"])
     u = out["usage"]
     print(f"(steps {u['steps']}, tokens {u['total_tokens']:,}, cost ${u['cost_usd']:.5f}, "
           f"malformed calls {out['malformed_calls']}, stopped: {out['stopped_reason'] or 'no'})")
+    print(f"(trace: {out['trace_path']})")
 
 
 if __name__ == "__main__":
