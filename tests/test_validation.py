@@ -17,14 +17,14 @@ SOME_ID = tools.LISTINGS[0]["id"]
     ("add_to_shortlist", {"listing_id": SOME_ID, "note": "x", "confirmed": False}),
 ])
 def test_valid_calls_run_the_tool(name, args):
-    _, result, malformed = call_tool(name, args)
+    _, result, malformed, *_ = call_tool(name, args)
     assert malformed is False
     assert "error" not in result or result.get("ok") is False  # shortlist refusal is a normal result
 
 
 def test_safe_conversion_is_accepted():
     # small models often send numbers as strings; "5" is unambiguous so it's accepted
-    _, result, malformed = call_tool("search_internships", {"limit": "5"})
+    _, result, malformed, *_ = call_tool("search_internships", {"limit": "5"})
     assert not malformed and len(result["results"]) == 5
 
 
@@ -48,7 +48,7 @@ def test_none_arguments_mean_no_arguments():
     ("add_to_shortlist", {"listing_id": SOME_ID, "note": "x", "confirmed": 1}, "confirmed"),
 ])
 def test_invalid_arguments_become_a_clear_error(name, args, mentions):
-    _, result, malformed = call_tool(name, args)
+    _, result, malformed, *_ = call_tool(name, args)
     assert malformed is True
     assert result["error"].startswith(f"Invalid arguments for {name}")
     assert mentions in result["error"]
@@ -61,12 +61,12 @@ def test_strict_confirmed_never_saves():
 
 @pytest.mark.parametrize("raw", ["{broken", "[1, 2]", '"just a string"', "42"])
 def test_non_object_json_is_malformed(raw):
-    _, result, malformed = call_tool("search_internships", raw)
+    _, result, malformed, *_ = call_tool("search_internships", raw)
     assert malformed is True and "error" in result
 
 
 def test_unknown_tool_is_malformed_and_lists_real_tools():
-    _, result, malformed = call_tool("hack", {})
+    _, result, malformed, *_ = call_tool("hack", {})
     assert malformed is True
     assert "search_internships" in result["error"]
 

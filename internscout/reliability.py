@@ -1,0 +1,99 @@
+"""Errors and retries.
+
+Tools: a tool that raises an exception or runs longer than TOOL_TIMEOUT_S is tried once
+more. If it fails again, the model gets a polite error message instead of the app crashing.
+Invalid arguments are NOT retried here: retrying the same bad input can't help, so the
+model gets the validation error and has to fix the call itself (see tools.call_tool).
+
+Groq 429 (rate limit): wait and try again, up to RATE_LIMIT_TRIES calls in total. The wait
+is Groq's `retry-after` header when it sends one, otherwise 2s, 4s, 8s, ... plus a little
+random jitter, capped at MAX_WAIT_S.
+"""
+import random
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+
+TOOL_TIMEOUT_S = 5.0
+TOOL_ATTEMPTS = 2           # first try + one retry
+RATE_LIMIT_TRIES = 5
+BASE_WAIT_S = 2.0
+MAX_WAIT_S = 60.0
+
+# A Python thread can't be killed, so a timed-out tool keeps running in the background;
+# the pool just stops waiting for it. Fine for our in-memory tools.
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tool")
+
+
+class ToolTimeout(Exception):
+    pass
+
+
+class RateLimited(Exception):
+    """Still rate-limited after every retry."""
+
+    def __init__(self, tries):
+        super().__init__(f"rate limited after {tries} tries")
+        self.tries = tries
+
+
+def run_with_timeout(fn, kwargs, timeout):
+    future = _pool.submit(fn, **kwargs)
+    try:
+        return future.result(timeout=timeout)
+    except FutureTimeout:
+        raise ToolTimeout(f"timed out after {timeout:g}s") from None
+
+
+def run_tool_with_retry(name, fn, kwargs, timeout=None, attempts=None):
+    """Returns (result, attempts_used, errors). Never raises for a failing tool."""
+    timeout = TOOL_TIMEOUT_S if timeout is None else timeout
+    attempts = TOOL_ATTEMPTS if attempts is None else attempts
+    errors = []
+    for attempt in range(1, attempts + 1):
+        try:
+            return run_with_timeout(fn, kwargs, timeout), attempt, errors
+        except Exception as e:
+            errors.append(f"{type(e).__name__}: {e}")
+    msg = (f"The {name} tool is not working right now (tried {attempts} times; last error: {errors[-1]}). "
+           "Tell the user it is temporarily unavailable instead of guessing an answer.")
+    return {"error": msg}, attempts, errors
+
+
+def status_code(exc):
+    """HTTP status of an API error (openai.RateLimitError has .status_code == 429)."""
+    return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def retry_after_s(exc):
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    try:
+        return float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
+def backoff_wait(attempt, exc=None):
+    """Seconds to wait before retry number `attempt` (1, 2, ...)."""
+    server = retry_after_s(exc) if exc is not None else None
+    if server is not None:
+        return min(server, MAX_WAIT_S)
+    wait = BASE_WAIT_S * 2 ** (attempt - 1)
+    return min(wait + random.uniform(0, wait * 0.25), MAX_WAIT_S)
+
+
+def call_with_backoff(fn, on_wait=None, sleep=time.sleep, tries=None):
+    """Call fn(); on a 429 wait and try again. Other errors are raised unchanged."""
+    tries = RATE_LIMIT_TRIES if tries is None else tries
+    for attempt in range(1, tries + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if status_code(e) != 429:
+                raise
+            if attempt == tries:
+                raise RateLimited(tries) from e
+            wait = backoff_wait(attempt, e)
+            if on_wait:
+                on_wait(attempt, wait)
+            sleep(wait)

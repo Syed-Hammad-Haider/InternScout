@@ -13,9 +13,21 @@ You give it a script: one entry per model call, in order.
 `fake.requests` keeps every request the agent sent, so tests can check the messages.
 Every reply reports `usage` tokens (default 100 prompt + 20 completion) so budgets can be tested.
 Arguments can also be a raw string, to simulate a model sending broken JSON.
+An exception in the script is raised instead of replying, e.g. FakeRateLimitError() for a 429.
 """
 import json
 from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+
+class FakeRateLimitError(Exception):
+    """Looks like openai.RateLimitError to our code: status_code 429 and optional retry-after header."""
+    status_code = 429
+
+    def __init__(self, retry_after=None):
+        super().__init__("Error code: 429 - Rate limit reached (fake)")
+        headers = {"retry-after": str(retry_after)} if retry_after is not None else {}
+        self.response = SimpleNamespace(status_code=429, headers=headers)
 
 
 @dataclass
@@ -76,6 +88,8 @@ class FakeLLM:
         if not self.script:
             raise AssertionError("FakeLLM ran out of scripted replies")
         step = self.script.pop(0)
+        if isinstance(step, BaseException):
+            raise step
         usage = _Usage(self.usage[0], self.usage[1], sum(self.usage))
         if isinstance(step, str):
             return _Response([_Choice(_Message(content=step))], usage)

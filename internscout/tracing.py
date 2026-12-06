@@ -3,7 +3,8 @@
 Event types, in order:
   run_start  question, model, budget
   model      one LLM call: ms, prompt/completion tokens, cost, and what it asked for
-  tool       one tool call: tool, args, result size in characters, ms, malformed
+  tool       one tool call: tool, args, result size in characters, ms, malformed, attempts
+  rate_limited  Groq said 429: which try, and how long we wait before the next
   run_end    stopped_reason, total usage, malformed calls, total ms
 
 Lines are written as they happen, so a crash still leaves a partial trace to debug.
@@ -65,8 +66,13 @@ def format_trace(events):
                          f"  ${e['cost_usd']:.5f}  {asked}")
         elif t == "tool":
             flag = "  MALFORMED" if e["malformed"] else ""
+            if e.get("attempts", 1) > 1:
+                gave_up = len(e.get("retry_errors", [])) >= e["attempts"]
+                flag += f"  ({e['attempts']} attempts{', FAILED' if gave_up else ''})"
             lines.append(f"      tool  {e['ms']:>7.1f} ms  {e['tool']}({_short(e['args'], 60)})"
                          f"  {e['result_chars']:,} chars{flag}")
+        elif t == "rate_limited":
+            lines.append(f"      429 rate limited (try {e['attempt']}), waiting {e['wait_s']:.1f} s")
         elif t == "run_end":
             u = e["usage"]
             lines.append(f"  end: {u['steps']} steps, {u['total_tokens']:,} tok, ${u['cost_usd']:.5f}, "

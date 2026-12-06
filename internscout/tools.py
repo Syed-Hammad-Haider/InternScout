@@ -10,9 +10,11 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+
+from .reliability import run_tool_with_retry
 
 DATA_DIR = Path(__file__).parent / "data"
 LISTINGS = json.loads((DATA_DIR / "listings.json").read_text(encoding="utf-8"))
@@ -82,6 +84,8 @@ def add_to_shortlist(listing_id, note, confirmed):
         return {"ok": False, "error": "User has not confirmed. Ask them first."}
     if listing_id not in BY_ID:
         return {"ok": False, "error": "Unknown listing_id"}
+    if any(s["id"] == listing_id for s in SHORTLIST):  # saving twice is a no-op, so a retry is safe
+        return {"ok": True, "already_saved": True, "shortlist_size": len(SHORTLIST)}
     SHORTLIST.append({"id": listing_id, "note": note})
     return {"ok": True, "shortlist_size": len(SHORTLIST)}
 
@@ -149,25 +153,34 @@ def _describe(err: ValidationError):
     return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in err.errors())
 
 
-def call_tool(name, raw_args):
+class ToolOutcome(NamedTuple):
+    args: object
+    result: dict
+    malformed: bool    # the call never reached the tool (bad name, JSON or arguments)
+    attempts: int = 0  # how many times the tool actually ran (2 = it was retried)
+    errors: tuple = () # exceptions/timeouts from failed attempts
+
+
+def call_tool(name, raw_args, timeout=None):
     """Validate the model's raw arguments (a JSON string or a dict), then run the tool.
 
-    Returns (args, result, malformed). `malformed` is True when the call never reached the
-    tool: unknown tool name, broken JSON, or arguments that fail validation. In that case
-    `result` is an {"error": ...} message the model can read and fix on its next step.
+    Bad input never reaches the tool: unknown tool name, broken JSON, or arguments that fail
+    validation give `malformed=True` and an {"error": ...} the model can read and fix.
+    A tool that raises or times out is retried once, then returns a polite error (reliability.py).
     """
     if name not in TOOLS:
-        return raw_args, {"error": f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."}, True
+        return ToolOutcome(raw_args, {"error": f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."}, True)
     args = raw_args
     if isinstance(raw_args, str) or raw_args is None:
         try:
             args = json.loads(raw_args or "{}")
         except json.JSONDecodeError as e:
-            return raw_args, {"error": f"Arguments for {name} are not valid JSON ({e.msg}). Send a JSON object."}, True
+            return ToolOutcome(raw_args, {"error": f"Arguments for {name} are not valid JSON ({e.msg}). Send a JSON object."}, True)
     if not isinstance(args, dict):
-        return args, {"error": f"Arguments for {name} must be a JSON object, got {type(args).__name__}."}, True
+        return ToolOutcome(args, {"error": f"Arguments for {name} must be a JSON object, got {type(args).__name__}."}, True)
     try:
         valid = ARG_MODELS[name].model_validate(args)
     except ValidationError as e:
-        return args, {"error": f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again."}, True
-    return args, TOOLS[name](**valid.model_dump()), False
+        return ToolOutcome(args, {"error": f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again."}, True)
+    result, attempts, errors = run_tool_with_retry(name, TOOLS[name], valid.model_dump(), timeout=timeout)
+    return ToolOutcome(args, result, False, attempts, tuple(errors))

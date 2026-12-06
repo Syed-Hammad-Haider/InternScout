@@ -20,6 +20,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 
+from .reliability import RateLimited, call_with_backoff
 from .tools import TOOL_SCHEMAS, call_tool
 from .tracing import Tracer, format_trace
 
@@ -99,6 +100,7 @@ STOP_MESSAGES = {
     "max_steps": "I stopped because this request took too many steps ({steps}). Try a simpler or more specific question.",
     "max_tokens": "I stopped because this request used its token budget ({total_tokens:,} tokens). Try a narrower question.",
     "max_cost": "I stopped because this request reached its cost limit (${cost_usd:.4f}). Try a narrower question.",
+    "rate_limited": "Groq's rate limit is still being hit after {tries} tries. Please wait a minute and ask again.",
 }
 
 
@@ -109,7 +111,9 @@ def make_client():
 
     load_dotenv()  # reads GROQ_API_KEY from .env if present
     # Groq speaks the OpenAI API format, so the same SDK works for both.
-    return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1")
+    # max_retries=0: the SDK would otherwise retry 429s silently; we do it ourselves so it's traced
+    return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1",
+                  max_retries=0, timeout=60)
 
 
 def run_agent(user_msg, client=None, history=None, budget=None, model=None, tracer=None):
@@ -134,7 +138,15 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None, trac
 
     for _ in range(budget.max_steps):
         t0 = time.perf_counter()
-        resp = client.chat.completions.create(model=usage.model, messages=messages, tools=TOOL_SCHEMAS, temperature=0)
+        try:  # a 429 from Groq means wait and try again (reliability.call_with_backoff)
+            resp = call_with_backoff(
+                lambda: client.chat.completions.create(model=usage.model, messages=messages, tools=TOOL_SCHEMAS,
+                                                       temperature=0),
+                on_wait=lambda attempt, wait: tracer.log("rate_limited", step=usage.steps + 1, attempt=attempt,
+                                                         wait_s=round(wait, 2)),
+                sleep=_sleep)
+        except RateLimited as e:
+            return finish(STOP_MESSAGES["rate_limited"].format(tries=e.tries), stopped_reason="rate_limited")
         p_tok, c_tok = usage.add(resp)
         msg = resp.choices[0].message
         tracer.log("model", step=usage.steps, ms=_ms(t0), prompt_tokens=p_tok, completion_tokens=c_tok,
@@ -149,18 +161,21 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None, trac
         for tc in msg.tool_calls:
             name = tc.function.name
             t0 = time.perf_counter()
-            try:  # validates the arguments first; bad ones come back as an error, not a crash
-                args, result, malformed = call_tool(name, tc.function.arguments)
-            except Exception as e:  # the tool itself failed (retries come in a later step)
-                args, result, malformed = tc.function.arguments, {"error": f"{name} failed: {e}"}, False
-            content = json.dumps(result)
+            # validates the arguments first (bad ones come back as an error, not a crash), then runs
+            # the tool with a timeout and one retry
+            args, result, malformed, attempts, errors = call_tool(name, tc.function.arguments)
+            content = json.dumps(result, default=str)
             step = {"tool": name, "args": args, "result": result, "malformed": malformed,
-                    "ms": _ms(t0), "result_chars": len(content)}
+                    "ms": _ms(t0), "result_chars": len(content), "attempts": attempts}
             trace.append(step)
             tracer.log("tool", step=usage.steps, tool=name, args=args, result_chars=len(content), ms=step["ms"],
-                       malformed=malformed, error=result.get("error") if isinstance(result, dict) else None)
+                       malformed=malformed, attempts=attempts, retry_errors=list(errors),
+                       error=result.get("error") if isinstance(result, dict) else None)
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
     return stop("max_steps")
+
+
+_sleep = time.sleep  # tests replace this so backoff doesn't really wait
 
 
 def _ms(t0):
