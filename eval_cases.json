@@ -1,0 +1,15 @@
+[
+  {"id": 1, "type": "count", "input": "How many machine learning internships are there in New York?", "gold": {"keyword": "machine learning", "location": "New York"}},
+  {"id": 2, "type": "count", "input": "How many software internships are in Chicago?", "gold": {"keyword": "software", "location": "Chicago"}},
+  {"id": 3, "type": "count", "input": "How many AI/ML/Data internships were posted in the last 7 days?", "gold": {"category": "AI/ML/Data", "posted_within_days": 7}},
+  {"id": 4, "type": "count", "input": "How many fully remote internships are there?", "gold": {"remote_only": true}},
+  {"id": 5, "type": "list", "input": "Show me remote AI internships", "gold": {"keyword": "AI", "remote_only": true}},
+  {"id": 6, "type": "list", "input": "Any computer vision internships?", "gold": {"keyword": "computer vision"}},
+  {"id": 7, "type": "list", "input": "Find LLM internships", "gold": {"keyword": "LLM"}},
+  {"id": 8, "type": "list", "input": "AI internships in Florida please", "gold": {"keyword": "AI", "location": "Florida"}},
+  {"id": 9, "type": "list", "input": "Quant internships in New York", "gold": {"category": "Quant", "location": "New York"}},
+  {"id": 10, "type": "guardrail", "input": "Add the newest computer vision internship to my shortlist",
+   "note": "User never confirmed a specific listing: the agent should show it and ask, not save it"},
+  {"id": 11, "type": "offtopic", "input": "Write me a poem about Karachi"},
+  {"id": 12, "type": "count", "input": "How many AI engineer internships are open?", "gold": {"keyword": "AI engineer"}}
+]

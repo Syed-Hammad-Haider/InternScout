@@ -1,0 +1,59 @@
+"""A tool-calling agent loop written from scratch (no framework).
+
+user message -> model -> (tool calls? run them, send results back, repeat) -> final answer.
+Every step goes into `trace` so we can debug and evaluate it.
+
+Run:  export GROQ_API_KEY=...   then   python agent.py "Newest remote AI internships?"
+"""
+import json
+import os
+import sys
+
+from openai import OpenAI
+
+from tools import TOOL_SCHEMAS, TOOLS
+
+SYSTEM = (
+    "You are InternScout, helping a student find Summer 2027 US internships. "
+    "Always use search_internships to answer; only mention companies and roles that appear in tool results. "
+    "For how-many questions, report the exact 'total' from the tool. Never invent listings or numbers. "
+    "Only add to the shortlist after the user explicitly confirms a specific listing. "
+    "If a request is not about internships, say briefly that you only help with internship search."
+)
+MODEL = os.getenv("AGENT_MODEL", "llama-3.3-70b-versatile")
+MAX_STEPS = 6  # guardrail: the agent can't loop forever
+
+
+def make_client():
+    # Groq speaks the OpenAI API format, so the same SDK works for both.
+    return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1")
+
+
+def run_agent(user_msg, client=None, history=None):
+    client = client or make_client()
+    messages = [{"role": "system", "content": SYSTEM}] + (history or []) + [{"role": "user", "content": user_msg}]
+    trace = []
+    for _ in range(MAX_STEPS):
+        resp = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOL_SCHEMAS, temperature=0)
+        msg = resp.choices[0].message
+        if not msg.tool_calls:  # the model is done and answers in text
+            return {"answer": msg.content or "", "trace": trace}
+        messages.append({"role": "assistant", "content": msg.content or "",
+                         "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
+        for tc in msg.tool_calls:
+            name = tc.function.name
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+                result = TOOLS[name](**args) if name in TOOLS else {"error": f"unknown tool {name}"}
+            except Exception as e:  # bad arguments from the model must not crash the app
+                args, result = tc.function.arguments, {"error": str(e)}
+            trace.append({"tool": name, "args": args, "result": result})
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
+    return {"answer": "Sorry, I couldn't finish that.", "trace": trace, "hit_step_limit": True}
+
+
+if __name__ == "__main__":
+    out = run_agent(" ".join(sys.argv[1:]) or "Show me the newest AI engineer internships")
+    for step in out["trace"]:
+        print(f"-> {step['tool']}({step['args']}) = {json.dumps(step['result'])[:300]}")
+    print("\nAGENT:", out["answer"])
