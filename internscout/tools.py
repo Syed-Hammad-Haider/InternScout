@@ -185,7 +185,7 @@ class ToolOutcome(NamedTuple):
 NEEDS_APPROVAL = {"add_to_shortlist"}
 
 
-def _approval_request(name, args):
+def approval_request(name, args):
     """What to show the human, or None if this call won't save anything (so don't bother asking)."""
     if name == "add_to_shortlist":
         if not args["confirmed"] or args["listing_id"] not in BY_ID:
@@ -194,6 +194,28 @@ def _approval_request(name, args):
             return None  # already saved: nothing new happens
         return {"tool": name, "listing": _brief(BY_ID[args["listing_id"]]), "note": args["note"]}
     return {"tool": name, "args": args}
+
+
+def validate_call(name, raw_args):
+    """Parse and validate one tool call. Returns (args, valid_kwargs, None) when it's fine,
+    or (args, None, ToolOutcome with malformed=True and the error) when it isn't."""
+    def bad(args, msg):
+        return args, None, ToolOutcome(args, {"error": msg}, True)
+    if name not in TOOLS:
+        return bad(raw_args, f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}.")
+    args = raw_args
+    if isinstance(raw_args, str) or raw_args is None:
+        try:
+            args = json.loads(raw_args or "{}")
+        except json.JSONDecodeError as e:
+            return bad(raw_args, f"Arguments for {name} are not valid JSON ({e.msg}). Send a JSON object.")
+    if not isinstance(args, dict):
+        return bad(args, f"Arguments for {name} must be a JSON object, got {type(args).__name__}.")
+    try:
+        valid = ARG_MODELS[name].model_validate(args)
+    except ValidationError as e:
+        return bad(args, f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again.")
+    return args, valid.model_dump(), None
 
 
 def call_tool(name, raw_args, timeout=None, approve=None):
@@ -205,23 +227,11 @@ def call_tool(name, raw_args, timeout=None, approve=None):
     A tool in NEEDS_APPROVAL runs only if `approve(request)` returns True. No approver means no.
     The human is asked once, before the retry logic, so a retry never asks twice.
     """
-    if name not in TOOLS:
-        return ToolOutcome(raw_args, {"error": f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."}, True)
-    args = raw_args
-    if isinstance(raw_args, str) or raw_args is None:
-        try:
-            args = json.loads(raw_args or "{}")
-        except json.JSONDecodeError as e:
-            return ToolOutcome(raw_args, {"error": f"Arguments for {name} are not valid JSON ({e.msg}). Send a JSON object."}, True)
-    if not isinstance(args, dict):
-        return ToolOutcome(args, {"error": f"Arguments for {name} must be a JSON object, got {type(args).__name__}."}, True)
-    try:
-        valid = ARG_MODELS[name].model_validate(args)
-    except ValidationError as e:
-        return ToolOutcome(args, {"error": f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again."}, True)
-    kwargs = valid.model_dump()
+    args, kwargs, bad = validate_call(name, raw_args)
+    if bad:
+        return bad
     approved = None
-    if name in NEEDS_APPROVAL and (request := _approval_request(name, kwargs)) is not None:
+    if name in NEEDS_APPROVAL and (request := approval_request(name, kwargs)) is not None:
         if approve is None:
             return ToolOutcome(args, {"ok": False, "error": "This needs the user's approval and no one was asked, "
                                                             "so nothing was saved."}, False, approved=False)
