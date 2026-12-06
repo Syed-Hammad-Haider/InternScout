@@ -97,7 +97,7 @@ def test_missing_usage_counts_as_zero():
 def test_cli_flags_set_the_budget(monkeypatch, capsys):
     seen = {}
 
-    def fake_run_agent(question, budget):
+    def fake_run_agent(question, budget, approve):
         seen["budget"] = budget
         return {"answer": "ok", "trace": [], "stopped_reason": None, "malformed_calls": 0, "events": [],
                 "trace_path": "x.jsonl", "usage": {"steps": 1, "total_tokens": 10, "cost_usd": 0.0}}

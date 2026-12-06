@@ -159,14 +159,32 @@ class ToolOutcome(NamedTuple):
     malformed: bool    # the call never reached the tool (bad name, JSON or arguments)
     attempts: int = 0  # how many times the tool actually ran (2 = it was retried)
     errors: tuple = () # exceptions/timeouts from failed attempts
+    approved: bool | None = None  # None = no human was asked; True/False = their answer
 
 
-def call_tool(name, raw_args, timeout=None):
+# Tools with side effects: a human must say yes before they run (see approval.py).
+NEEDS_APPROVAL = {"add_to_shortlist"}
+
+
+def _approval_request(name, args):
+    """What to show the human, or None if this call won't save anything (so don't bother asking)."""
+    if name == "add_to_shortlist":
+        if not args["confirmed"] or args["listing_id"] not in BY_ID:
+            return None  # the tool refuses these on its own
+        if any(s["id"] == args["listing_id"] for s in SHORTLIST):
+            return None  # already saved: nothing new happens
+        return {"tool": name, "listing": _brief(BY_ID[args["listing_id"]]), "note": args["note"]}
+    return {"tool": name, "args": args}
+
+
+def call_tool(name, raw_args, timeout=None, approve=None):
     """Validate the model's raw arguments (a JSON string or a dict), then run the tool.
 
     Bad input never reaches the tool: unknown tool name, broken JSON, or arguments that fail
     validation give `malformed=True` and an {"error": ...} the model can read and fix.
     A tool that raises or times out is retried once, then returns a polite error (reliability.py).
+    A tool in NEEDS_APPROVAL runs only if `approve(request)` returns True. No approver means no.
+    The human is asked once, before the retry logic, so a retry never asks twice.
     """
     if name not in TOOLS:
         return ToolOutcome(raw_args, {"error": f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."}, True)
@@ -182,5 +200,19 @@ def call_tool(name, raw_args, timeout=None):
         valid = ARG_MODELS[name].model_validate(args)
     except ValidationError as e:
         return ToolOutcome(args, {"error": f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again."}, True)
-    result, attempts, errors = run_tool_with_retry(name, TOOLS[name], valid.model_dump(), timeout=timeout)
-    return ToolOutcome(args, result, False, attempts, tuple(errors))
+    kwargs = valid.model_dump()
+    approved = None
+    if name in NEEDS_APPROVAL and (request := _approval_request(name, kwargs)) is not None:
+        if approve is None:
+            return ToolOutcome(args, {"ok": False, "error": "This needs the user's approval and no one was asked, "
+                                                            "so nothing was saved."}, False, approved=False)
+        try:
+            approved = approve(request) is True  # only a real True counts as yes
+        except Exception:
+            approved = False
+        if not approved:
+            return ToolOutcome(args, {"ok": False, "declined": True,
+                                      "error": "The user said no, so it was NOT saved. Don't ask again "
+                                               "unless they bring it up."}, False, approved=False)
+    result, attempts, errors = run_tool_with_retry(name, TOOLS[name], kwargs, timeout=timeout)
+    return ToolOutcome(args, result, False, attempts, tuple(errors), approved)

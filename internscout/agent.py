@@ -6,6 +6,7 @@ Every step goes into `trace` so we can debug and evaluate it.
 Each run has a Budget: max steps, max tokens and max cost. When one is used up the
 agent stops cleanly with a short message and `stopped_reason`, instead of running on.
 
+Saving to the shortlist asks you y/n in the terminal first (approval.py); nothing is auto-approved.
 Every model call and tool call is also logged to traces/<run_id>.jsonl (see tracing.py).
 
 Run:  put GROQ_API_KEY in .env (see .env.example), then
@@ -20,6 +21,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 
+from .approval import terminal_approve
 from .reliability import RateLimited, call_with_backoff
 from .tools import TOOL_SCHEMAS, call_tool
 from .tracing import Tracer, format_trace
@@ -116,7 +118,8 @@ def make_client():
                   max_retries=0, timeout=60)
 
 
-def run_agent(user_msg, client=None, history=None, budget=None, model=None, tracer=None):
+def run_agent(user_msg, client=None, history=None, budget=None, model=None, tracer=None, approve=None):
+    """`approve(request) -> bool` is asked before any side effect (approval.py). None = always refuse."""
     client = client or make_client()
     budget = budget or Budget()
     usage = Usage(model=model or MODEL)
@@ -161,16 +164,19 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None, trac
         for tc in msg.tool_calls:
             name = tc.function.name
             t0 = time.perf_counter()
-            # validates the arguments first (bad ones come back as an error, not a crash), then runs
-            # the tool with a timeout and one retry
-            args, result, malformed, attempts, errors = call_tool(name, tc.function.arguments)
-            content = json.dumps(result, default=str)
-            step = {"tool": name, "args": args, "result": result, "malformed": malformed,
-                    "ms": _ms(t0), "result_chars": len(content), "attempts": attempts}
+            # validates the arguments first (bad ones come back as an error, not a crash), asks the
+            # human if the tool needs approval, then runs it with a timeout and one retry
+            o = call_tool(name, tc.function.arguments, approve=approve)
+            ms = _ms(t0)
+            if o.approved is not None:  # a human was asked (or no one could be): record their answer
+                tracer.log("approval", step=usage.steps, tool=name, args=o.args, approved=o.approved)
+            content = json.dumps(o.result, default=str)
+            step = {"tool": name, "args": o.args, "result": o.result, "malformed": o.malformed,
+                    "ms": ms, "result_chars": len(content), "attempts": o.attempts, "approved": o.approved}
             trace.append(step)
-            tracer.log("tool", step=usage.steps, tool=name, args=args, result_chars=len(content), ms=step["ms"],
-                       malformed=malformed, attempts=attempts, retry_errors=list(errors),
-                       error=result.get("error") if isinstance(result, dict) else None)
+            tracer.log("tool", step=usage.steps, tool=name, args=o.args, result_chars=len(content), ms=ms,
+                       malformed=o.malformed, attempts=o.attempts, retry_errors=list(o.errors),
+                       error=o.result.get("error") if isinstance(o.result, dict) else None)
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
     return stop("max_steps")
 
@@ -191,7 +197,7 @@ def main(argv=None):
     p.add_argument("--trace", action="store_true", help="print every step (also saved to traces/)")
     a = p.parse_args(argv)
     out = run_agent(" ".join(a.question) or "Show me the newest AI engineer internships",
-                    budget=Budget(a.max_steps, a.max_tokens, a.max_cost))
+                    budget=Budget(a.max_steps, a.max_tokens, a.max_cost), approve=terminal_approve)
     if a.trace:
         print(format_trace(out["events"]) + "\n")
     print("AGENT:", out["answer"])

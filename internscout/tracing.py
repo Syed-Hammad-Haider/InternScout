@@ -4,6 +4,7 @@ Event types, in order:
   run_start  question, model, budget
   model      one LLM call: ms, prompt/completion tokens, cost, and what it asked for
   tool       one tool call: tool, args, result size in characters, ms, malformed, attempts
+  approval   a human was asked before a side effect: approved true/false
   rate_limited  Groq said 429: which try, and how long we wait before the next
   run_end    stopped_reason, total usage, malformed calls, total ms
 
@@ -71,6 +72,8 @@ def format_trace(events):
                 flag += f"  ({e['attempts']} attempts{', FAILED' if gave_up else ''})"
             lines.append(f"      tool  {e['ms']:>7.1f} ms  {e['tool']}({_short(e['args'], 60)})"
                          f"  {e['result_chars']:,} chars{flag}")
+        elif t == "approval":
+            lines.append(f"      approval  {e['tool']}: {'APPROVED' if e['approved'] else 'DECLINED'} by user")
         elif t == "rate_limited":
             lines.append(f"      429 rate limited (try {e['attempt']}), waiting {e['wait_s']:.1f} s")
         elif t == "run_end":
