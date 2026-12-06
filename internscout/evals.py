@@ -49,11 +49,13 @@ def grade(case, out):
 
 def main(client=None):
     print(f"Model: {MODEL}\n")
-    passed, per_check = 0, {}
+    passed, per_check, malformed, calls = 0, {}, 0, 0
     for case in CASES:
         tools.SHORTLIST.clear()
         out = run_agent(case["input"], client=client)
         checks = grade(case, out)
+        malformed += out["malformed_calls"]
+        calls += len(out["trace"])
         for k, v in checks.items():
             per_check.setdefault(k, []).append(v)
         ok = all(checks.values())
@@ -63,6 +65,7 @@ def main(client=None):
     print(f"\nTask success: {passed}/{len(CASES)} = {passed / len(CASES):.0%}")
     for k, v in per_check.items():
         print(f"  {k:14} {sum(v)}/{len(v)}")
+    print(f"Malformed tool calls: {malformed}/{calls}")
     return passed
 
 

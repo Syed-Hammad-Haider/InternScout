@@ -46,14 +46,45 @@ def test_history_is_included():
 def test_broken_json_arguments_do_not_crash():
     fake = FakeLLM([[("search_internships", "{not json")], "Sorry, let me try again."])
     out = run_agent("anything", client=fake)
-    assert "error" in out["trace"][0]["result"]
+    assert "not valid JSON" in out["trace"][0]["result"]["error"]
     assert out["answer"] == "Sorry, let me try again."
+    assert out["malformed_calls"] == 1
 
 
 def test_unknown_tool_returns_error():
     fake = FakeLLM([[("delete_everything", {})], "done"])
     out = run_agent("anything", client=fake)
-    assert out["trace"][0]["result"] == {"error": "unknown tool delete_everything"}
+    assert "Unknown tool 'delete_everything'" in out["trace"][0]["result"]["error"]
+    assert out["malformed_calls"] == 1
+
+
+def test_invalid_args_go_back_to_the_model_and_it_can_recover():
+    fake = FakeLLM([
+        [("search_internships", {"limit": 0})],    # step 1: invalid (limit must be >= 1)
+        [("search_internships", {"limit": 3})],    # step 2: the model fixes it
+        "Here are 3.",
+    ])
+    out = run_agent("anything", client=fake)
+
+    error_sent_back = json.loads(fake.requests[1]["messages"][-1]["content"])["error"]
+    assert "limit" in error_sent_back and "greater than or equal to 1" in error_sent_back
+    assert [s["malformed"] for s in out["trace"]] == [True, False]
+    assert len(out["trace"][1]["result"]["results"]) == 3
+    assert out["malformed_calls"] == 1
+    assert out["answer"] == "Here are 3."
+
+
+def test_valid_calls_are_not_counted_as_malformed():
+    out = run_agent("x", client=FakeLLM([[("search_internships", {"keyword": "AI"})], "ok"]))
+    assert out["malformed_calls"] == 0
+
+
+def test_string_confirmed_cannot_bypass_the_shortlist_guardrail():
+    some_id = tools.LISTINGS[0]["id"]
+    fake = FakeLLM([[("add_to_shortlist", {"listing_id": some_id, "note": "x", "confirmed": "yes"})], "ok"])
+    out = run_agent("add it", client=fake)
+    assert out["trace"][0]["malformed"] is True
+    assert tools.SHORTLIST == []
 
 
 def test_step_limit_stops_a_looping_model():

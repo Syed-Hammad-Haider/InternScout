@@ -2,12 +2,17 @@
 
 A "tool" is a normal Python function plus a JSON schema telling the LLM what it does.
 The model never runs code: it asks us to call a tool, we run it and send back the result.
+Every tool's arguments are checked by a Pydantic model first (see `call_tool`), so bad
+arguments from the model become a clear error message instead of a crash.
 Data: SimplifyJobs Summer 2027 listings (public GitHub). Refresh with `python -m internscout.refresh_data`.
 """
 import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 DATA_DIR = Path(__file__).parent / "data"
 LISTINGS = json.loads((DATA_DIR / "listings.json").read_text(encoding="utf-8"))
@@ -105,3 +110,64 @@ TOOL_SCHEMAS = [
 ]
 
 TOOLS = {"search_internships": search_internships, "get_listing": get_listing, "add_to_shortlist": add_to_shortlist}
+
+
+# ---- Input validation -------------------------------------------------------------------------
+# One Pydantic model per tool. extra="forbid" means an argument the tool doesn't have is an error.
+# Pydantic's default ("lax") mode still accepts safe conversions such as "5" -> 5, because small
+# models often send numbers as strings. The one exception is `confirmed`: it must be a real
+# true/false, so a string like "yes" can never get past the shortlist guardrail.
+
+class _Args(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchArgs(_Args):
+    keyword: str = Field("", max_length=100)
+    location: str = Field("", max_length=100)
+    remote_only: bool = False
+    posted_within_days: int | None = Field(None, ge=0, le=365)
+    category: Literal["", "AI/ML/Data", "Software", "Hardware", "Product", "Quant"] = ""
+    limit: int = Field(8, ge=1)  # values above 15 are capped by the tool, not rejected
+
+
+class GetListingArgs(_Args):
+    listing_id: str = Field(min_length=1)
+
+
+class ShortlistArgs(_Args):
+    listing_id: str = Field(min_length=1)
+    note: str = Field(max_length=500)
+    confirmed: StrictBool
+
+
+ARG_MODELS = {"search_internships": SearchArgs, "get_listing": GetListingArgs, "add_to_shortlist": ShortlistArgs}
+
+
+def _describe(err: ValidationError):
+    """Short, model-friendly description: 'limit: Input should be greater than or equal to 1'."""
+    return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in err.errors())
+
+
+def call_tool(name, raw_args):
+    """Validate the model's raw arguments (a JSON string or a dict), then run the tool.
+
+    Returns (args, result, malformed). `malformed` is True when the call never reached the
+    tool: unknown tool name, broken JSON, or arguments that fail validation. In that case
+    `result` is an {"error": ...} message the model can read and fix on its next step.
+    """
+    if name not in TOOLS:
+        return raw_args, {"error": f"Unknown tool '{name}'. Available tools: {', '.join(TOOLS)}."}, True
+    args = raw_args
+    if isinstance(raw_args, str) or raw_args is None:
+        try:
+            args = json.loads(raw_args or "{}")
+        except json.JSONDecodeError as e:
+            return raw_args, {"error": f"Arguments for {name} are not valid JSON ({e.msg}). Send a JSON object."}, True
+    if not isinstance(args, dict):
+        return args, {"error": f"Arguments for {name} must be a JSON object, got {type(args).__name__}."}, True
+    try:
+        valid = ARG_MODELS[name].model_validate(args)
+    except ValidationError as e:
+        return args, {"error": f"Invalid arguments for {name}: {_describe(e)}. Fix them and call again."}, True
+    return args, TOOLS[name](**valid.model_dump()), False

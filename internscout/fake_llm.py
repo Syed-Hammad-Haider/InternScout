@@ -69,7 +69,8 @@ class FakeLLM:
         self.completions = self
 
     def create(self, **kwargs):
-        self.requests.append(kwargs)
+        # snapshot: the agent keeps appending to the same list after this call
+        self.requests.append({**kwargs, "messages": list(kwargs.get("messages", []))})
         if not self.script:
             raise AssertionError("FakeLLM ran out of scripted replies")
         step = self.script.pop(0)

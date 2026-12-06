@@ -11,7 +11,7 @@ import json
 import os
 import sys
 
-from .tools import TOOL_SCHEMAS, TOOLS
+from .tools import TOOL_SCHEMAS, call_tool
 
 SYSTEM = (
     "You are InternScout, helping a student find Summer 2027 US internships. "
@@ -42,23 +42,28 @@ def run_agent(user_msg, client=None, history=None):
         resp = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOL_SCHEMAS, temperature=0)
         msg = resp.choices[0].message
         if not msg.tool_calls:  # the model is done and answers in text
-            return {"answer": msg.content or "", "trace": trace}
+            return _finish(msg.content or "", trace)
         messages.append({"role": "assistant", "content": msg.content or "",
                          "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
         for tc in msg.tool_calls:
             name = tc.function.name
-            try:
-                args = json.loads(tc.function.arguments or "{}")
-                result = TOOLS[name](**args) if name in TOOLS else {"error": f"unknown tool {name}"}
-            except Exception as e:  # bad arguments from the model must not crash the app
-                args, result = tc.function.arguments, {"error": str(e)}
-            trace.append({"tool": name, "args": args, "result": result})
+            try:  # validates the arguments first; bad ones come back as an error, not a crash
+                args, result, malformed = call_tool(name, tc.function.arguments)
+            except Exception as e:  # the tool itself failed (retries come in a later step)
+                args, result, malformed = tc.function.arguments, {"error": f"{name} failed: {e}"}, False
+            trace.append({"tool": name, "args": args, "result": result, "malformed": malformed})
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
-    return {"answer": "Sorry, I couldn't finish that.", "trace": trace, "hit_step_limit": True}
+    return _finish("Sorry, I couldn't finish that.", trace, hit_step_limit=True)
+
+
+def _finish(answer, trace, **extra):
+    return {"answer": answer, "trace": trace, "malformed_calls": sum(s["malformed"] for s in trace), **extra}
 
 
 if __name__ == "__main__":
     out = run_agent(" ".join(sys.argv[1:]) or "Show me the newest AI engineer internships")
     for step in out["trace"]:
-        print(f"-> {step['tool']}({step['args']}) = {json.dumps(step['result'])[:300]}")
+        flag = "  [MALFORMED]" if step["malformed"] else ""
+        print(f"-> {step['tool']}({step['args']}) = {json.dumps(step['result'])[:300]}{flag}")
     print("\nAGENT:", out["answer"])
+    print(f"(malformed tool calls: {out['malformed_calls']})")

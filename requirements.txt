@@ -1,6 +1,7 @@
 # Runtime
 openai>=1.40          # Groq speaks the OpenAI API format
 python-dotenv>=1.0    # loads GROQ_API_KEY from .env
+pydantic>=2.6         # validates every tool's arguments
 
 # Dev
 pytest>=8.0
