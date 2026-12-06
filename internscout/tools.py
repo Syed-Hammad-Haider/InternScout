@@ -2,14 +2,15 @@
 
 A "tool" is a normal Python function plus a JSON schema telling the LLM what it does.
 The model never runs code: it asks us to call a tool, we run it and send back the result.
-Data: SimplifyJobs Summer 2027 listings (public GitHub). Refresh with `python refresh_data.py`.
+Data: SimplifyJobs Summer 2027 listings (public GitHub). Refresh with `python -m internscout.refresh_data`.
 """
 import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-LISTINGS = json.loads((Path(__file__).parent / "listings.json").read_text())
+DATA_DIR = Path(__file__).parent / "data"
+LISTINGS = json.loads((DATA_DIR / "listings.json").read_text(encoding="utf-8"))
 BY_ID = {l["id"]: l for l in LISTINGS}
 NOW = max(l["date_posted"] for l in LISTINGS)  # "today" = newest posting, so evals stay reproducible
 SHORTLIST = []  # stands in for a database table

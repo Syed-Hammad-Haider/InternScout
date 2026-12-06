@@ -12,19 +12,24 @@ This project covers agents and evaluation now. MCP and RAG come in the next step
 
 ## Setup (10 min)
 ```bash
-pip install openai
-export GROQ_API_KEY=your_key            # Windows PowerShell: $env:GROQ_API_KEY="your_key"
-python agent.py "How many remote AI internships are there?"
-python evals.py
-python refresh_data.py                  # optional: pull the latest listings
+python -m venv .venv
+.venv\Scripts\activate                 # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env                  # macOS/Linux: cp .env.example .env   then put your GROQ_API_KEY in .env
+python -m internscout.agent "How many remote AI internships are there?"
+python -m internscout.evals
+python -m internscout.refresh_data      # optional: pull the latest listings
+pytest                                  # offline tests, uses a fake LLM (no API key needed)
 ```
 
 ## Files
 | File | What it teaches |
 |---|---|
-| `tools.py` | Tools = Python functions + JSON schemas. Includes data cleaning (NYC -> New York, state names), whole-word search, and a **guardrail** (`add_to_shortlist` refuses without `confirmed=true`). |
-| `agent.py` | The agent loop from scratch: model -> tool calls -> results -> repeat, with a **step limit** and a **trace** of every step. |
-| `eval_cases.json` + `evals.py` | 12 cases graded automatically. Correct answers are **computed from the data**, so the grader knows the true count and the true top results. It checks: used a tool, exact count, relevant results, **grounded** (no invented companies), safe (no unconfirmed shortlist). |
+| `internscout/tools.py` | Tools = Python functions + JSON schemas. Includes data cleaning (NYC -> New York, state names), whole-word search, and a **guardrail** (`add_to_shortlist` refuses without `confirmed=true`). |
+| `internscout/agent.py` | The agent loop from scratch: model -> tool calls -> results -> repeat, with a **step limit** and a **trace** of every step. |
+| `internscout/evals.py` + `data/eval_cases.json` | 12 cases graded automatically. Correct answers are **computed from the data**, so the grader knows the true count and the true top results. It checks: used a tool, exact count, relevant results, **grounded** (no invented companies), safe (no unconfirmed shortlist). |
+| `internscout/fake_llm.py` | A scripted stand-in for the Groq client, so tests run offline and give the same result every time. |
+| `tests/` | `pytest` tests for the tools, the agent loop and the grader. Any network call fails the test. |
 
 I tested the grader against a scripted good model, which scored 12/12, and a scripted model that invents a company, which scored 1/12. So it really does catch made-up answers. Your real Llama score is unknown until you run it. That number is the experiment.
 

@@ -1,0 +1,81 @@
+"""A fake LLM client for tests: same shape as the OpenAI/Groq client, but no network.
+
+You give it a script: one entry per model call, in order.
+  - a string            -> the model answers with that text (no tool calls)
+  - a list of (name, args) pairs -> the model asks for those tool calls
+
+    fake = FakeLLM([
+        [("search_internships", {"keyword": "AI"})],   # step 1: call a tool
+        "There are 42 AI internships.",                 # step 2: final answer
+    ])
+    run_agent("How many AI internships?", client=fake)
+
+`fake.requests` keeps every request the agent sent, so tests can check the messages.
+Arguments can also be a raw string, to simulate a model sending broken JSON.
+"""
+import json
+from dataclasses import dataclass, field
+
+
+@dataclass
+class _Function:
+    name: str
+    arguments: str
+
+
+@dataclass
+class _ToolCall:
+    id: str
+    function: _Function
+    type: str = "function"
+
+    def model_dump(self):  # the real SDK objects are pydantic models with this method
+        return {"id": self.id, "type": self.type,
+                "function": {"name": self.function.name, "arguments": self.function.arguments}}
+
+
+@dataclass
+class _Message:
+    content: str | None = None
+    tool_calls: list | None = None
+    role: str = "assistant"
+
+
+@dataclass
+class _Choice:
+    message: _Message
+    finish_reason: str = "stop"
+
+
+@dataclass
+class _Usage:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+@dataclass
+class _Response:
+    choices: list
+    usage: _Usage = field(default_factory=_Usage)
+    model: str = "fake-llm"
+
+
+class FakeLLM:
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []
+        self.chat = self  # so `client.chat.completions.create(...)` works
+        self.completions = self
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        if not self.script:
+            raise AssertionError("FakeLLM ran out of scripted replies")
+        step = self.script.pop(0)
+        if isinstance(step, str):
+            return _Response([_Choice(_Message(content=step))])
+        calls = [_ToolCall(id=f"call_{len(self.requests)}_{i}",
+                           function=_Function(name, args if isinstance(args, str) else json.dumps(args)))
+                 for i, (name, args) in enumerate(step)]
+        return _Response([_Choice(_Message(content=None, tool_calls=calls), finish_reason="tool_calls")])

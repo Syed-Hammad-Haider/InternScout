@@ -1,0 +1,25 @@
+"""Shared test setup. Two rules for every test:
+1. No network: any attempt to open a socket fails the test.
+2. Fresh state: the in-memory shortlist is emptied and no real API key is visible.
+"""
+import socket
+
+import pytest
+
+from internscout import tools
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("Tests must not use the network (use FakeLLM instead)")
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture(autouse=True)
+def clean_state(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    tools.SHORTLIST.clear()
+    yield
+    tools.SHORTLIST.clear()

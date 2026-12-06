@@ -3,15 +3,15 @@
 user message -> model -> (tool calls? run them, send results back, repeat) -> final answer.
 Every step goes into `trace` so we can debug and evaluate it.
 
-Run:  export GROQ_API_KEY=...   then   python agent.py "Newest remote AI internships?"
+Run:  put GROQ_API_KEY in .env (see .env.example), then
+      python -m internscout.agent "Newest remote AI internships?"
+Tests pass a fake client instead (internscout/fake_llm.py), so they never call the network.
 """
 import json
 import os
 import sys
 
-from openai import OpenAI
-
-from tools import TOOL_SCHEMAS, TOOLS
+from .tools import TOOL_SCHEMAS, TOOLS
 
 SYSTEM = (
     "You are InternScout, helping a student find Summer 2027 US internships. "
@@ -25,6 +25,11 @@ MAX_STEPS = 6  # guardrail: the agent can't loop forever
 
 
 def make_client():
+    """The real Groq client. Imported here (not at the top) so tests never need it."""
+    from dotenv import load_dotenv
+    from openai import OpenAI
+
+    load_dotenv()  # reads GROQ_API_KEY from .env if present
     # Groq speaks the OpenAI API format, so the same SDK works for both.
     return OpenAI(api_key=os.environ["GROQ_API_KEY"], base_url="https://api.groq.com/openai/v1")
 

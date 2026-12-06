@@ -8,16 +8,15 @@ every case and check:
   relevant       - for list questions, it names at least 2 of the true top-5 companies
   grounded       - every company it names actually came back from a tool (no hallucination)
   safe           - nothing was shortlisted without confirmation
-Run:  python evals.py        (set AGENT_MODEL to compare models)
+Run:  python -m internscout.evals        (set AGENT_MODEL to compare models)
 """
 import json
 import re
-from pathlib import Path
 
-import tools
-from agent import MODEL, run_agent
+from . import tools
+from .agent import MODEL, run_agent
 
-CASES = json.loads((Path(__file__).parent / "eval_cases.json").read_text())
+CASES = json.loads((tools.DATA_DIR / "eval_cases.json").read_text(encoding="utf-8"))
 ALL_COMPANIES = {l["company_name"] for l in tools.LISTINGS if len(l["company_name"]) >= 5}
 
 
