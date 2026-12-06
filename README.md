@@ -29,6 +29,7 @@ pytest                                  # offline tests, uses a fake LLM (no API
 | `internscout/tools.py` | Tools = Python functions + JSON schemas. Includes data cleaning (NYC -> New York, state names), whole-word search, and a **guardrail** (`add_to_shortlist` refuses without `confirmed=true`). |
 | `internscout/agent.py` | The agent loop from scratch: model -> tool calls -> results -> repeat, with a **step limit** and a **trace** of every step. |
 | `internscout/evals.py` + `data/eval_cases.json` | 12 cases graded automatically. Correct answers are **computed from the data**, so the grader knows the true count and the true top results. It checks: used a tool, exact count, relevant results, **grounded** (no invented companies), safe (no unconfirmed shortlist). |
+| `profile.json` + `internscout/fit.py` | Your skills profile and the **`score_fit`** tool: a deterministic 0-100 fit score (skills inferred from the job title, target role, location, degree and sponsorship rules) with matched and missing skills. Plain code, not an LLM, so it's free and repeatable. |
 | `internscout/fake_llm.py` | A scripted stand-in for the Groq client, so tests run offline and give the same result every time. |
 | `tests/` | `pytest` tests for the tools, the agent loop and the grader. Any network call fails the test. |
 

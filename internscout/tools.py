@@ -14,6 +14,7 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
+from . import fit
 from .reliability import run_tool_with_retry
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -78,6 +79,14 @@ def get_listing(listing_id):
     return {**_brief(l), "url": l["url"], "sponsorship": l["sponsorship"], "degrees": l["degrees"]} if l else {"error": "not found"}
 
 
+def score_fit(listing_id):
+    """0-100 fit of one listing to the owner's profile.json. Deterministic code (fit.py), not an LLM."""
+    l = BY_ID.get(listing_id)
+    if not l:
+        return {"error": "not found"}
+    return fit.score_listing(l, fit.load_profile(), location_match=_loc_match)
+
+
 def add_to_shortlist(listing_id, note, confirmed):
     """GUARDRAIL: refuses unless the user explicitly confirmed this exact listing."""
     if not confirmed:
@@ -106,6 +115,10 @@ TOOL_SCHEMAS = [
         "description": "Full details and apply URL for one listing id returned by search_internships.",
         "parameters": {"type": "object", "properties": {"listing_id": {"type": "string"}}, "required": ["listing_id"]}}},
     {"type": "function", "function": {
+        "name": "score_fit",
+        "description": "How well one listing fits the user's own skills profile: a 0-100 score, matched and missing skills, and reasons. Use it when the user asks if a listing suits them. Report the score exactly as returned.",
+        "parameters": {"type": "object", "properties": {"listing_id": {"type": "string"}}, "required": ["listing_id"]}}},
+    {"type": "function", "function": {
         "name": "add_to_shortlist",
         "description": "Save a listing to the user's shortlist. Only call after the user explicitly says yes to that specific listing; set confirmed=true only then.",
         "parameters": {"type": "object", "properties": {
@@ -113,7 +126,8 @@ TOOL_SCHEMAS = [
             "required": ["listing_id", "note", "confirmed"]}}},
 ]
 
-TOOLS = {"search_internships": search_internships, "get_listing": get_listing, "add_to_shortlist": add_to_shortlist}
+TOOLS = {"search_internships": search_internships, "get_listing": get_listing, "score_fit": score_fit,
+         "add_to_shortlist": add_to_shortlist}
 
 
 # ---- Input validation -------------------------------------------------------------------------
@@ -139,13 +153,18 @@ class GetListingArgs(_Args):
     listing_id: str = Field(min_length=1)
 
 
+class ScoreFitArgs(_Args):
+    listing_id: str = Field(min_length=1)
+
+
 class ShortlistArgs(_Args):
     listing_id: str = Field(min_length=1)
     note: str = Field(max_length=500)
     confirmed: StrictBool
 
 
-ARG_MODELS = {"search_internships": SearchArgs, "get_listing": GetListingArgs, "add_to_shortlist": ShortlistArgs}
+ARG_MODELS = {"search_internships": SearchArgs, "get_listing": GetListingArgs, "score_fit": ScoreFitArgs,
+              "add_to_shortlist": ShortlistArgs}
 
 
 def _describe(err: ValidationError):

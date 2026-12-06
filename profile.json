@@ -1,0 +1,16 @@
+{
+  "degree": "Bachelor's",
+  "us_citizen": true,
+  "needs_sponsorship": false,
+  "skills": [
+    "Python", "LLM apps", "RAG", "embeddings", "Qdrant", "computer vision", "YOLOv8",
+    "Flask", "FastAPI", "Docker", "AWS", "SQL", "Next.js"
+  ],
+  "target_roles": [
+    "AI Engineer", "Applied AI", "Machine Learning", "ML Engineer", "LLM", "Generative AI",
+    "Computer Vision", "Software Engineer"
+  ],
+  "preferred_categories": ["AI/ML/Data", "Software"],
+  "locations": [],
+  "remote_ok": true
+}
