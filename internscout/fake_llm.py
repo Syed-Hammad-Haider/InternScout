@@ -11,6 +11,7 @@ You give it a script: one entry per model call, in order.
     run_agent("How many AI internships?", client=fake)
 
 `fake.requests` keeps every request the agent sent, so tests can check the messages.
+Every reply reports `usage` tokens (default 100 prompt + 20 completion) so budgets can be tested.
 Arguments can also be a raw string, to simulate a model sending broken JSON.
 """
 import json
@@ -62,8 +63,9 @@ class _Response:
 
 
 class FakeLLM:
-    def __init__(self, script):
+    def __init__(self, script, usage=(100, 20)):
         self.script = list(script)
+        self.usage = usage
         self.requests = []
         self.chat = self  # so `client.chat.completions.create(...)` works
         self.completions = self
@@ -74,9 +76,10 @@ class FakeLLM:
         if not self.script:
             raise AssertionError("FakeLLM ran out of scripted replies")
         step = self.script.pop(0)
+        usage = _Usage(self.usage[0], self.usage[1], sum(self.usage))
         if isinstance(step, str):
-            return _Response([_Choice(_Message(content=step))])
+            return _Response([_Choice(_Message(content=step))], usage)
         calls = [_ToolCall(id=f"call_{len(self.requests)}_{i}",
                            function=_Function(name, args if isinstance(args, str) else json.dumps(args)))
                  for i, (name, args) in enumerate(step)]
-        return _Response([_Choice(_Message(content=None, tool_calls=calls), finish_reason="tool_calls")])
+        return _Response([_Choice(_Message(content=None, tool_calls=calls), finish_reason="tool_calls")], usage)

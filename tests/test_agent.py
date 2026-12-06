@@ -90,7 +90,7 @@ def test_string_confirmed_cannot_bypass_the_shortlist_guardrail():
 def test_step_limit_stops_a_looping_model():
     fake = FakeLLM([[("search_internships", {})]] * (MAX_STEPS + 5))
     out = run_agent("loop forever", client=fake)
-    assert out["hit_step_limit"] is True
+    assert out["stopped_reason"] == "max_steps"
     assert len(fake.requests) == MAX_STEPS
 
 
