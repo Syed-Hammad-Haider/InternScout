@@ -35,7 +35,7 @@ SYSTEM = (
     "Only add to the shortlist after the user explicitly confirms a specific listing. "
     "If a request is not about internships, say briefly that you only help with internship search."
 )
-MODEL = os.getenv("AGENT_MODEL", "openai/gpt-oss-120b")
+MODEL = os.getenv("AGENT_MODEL", "openai/gpt-oss-20b")
 
 # USD per 1M tokens (input, output): Groq on-demand prices from console.groq.com/docs/models (Dec 2026).
 # On the free tier you pay nothing, but tracking the paid-equivalent cost shows what a run would cost.

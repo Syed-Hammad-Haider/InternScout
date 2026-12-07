@@ -75,15 +75,22 @@ def _first_search_id(turn_trace):
 
 
 def grade(case, out):
-    answer, trace = out["answer"] or "", out["trace"]
+    # models often write curly apostrophes ("couldn’t"); treat them like straight ones
+    answer = (out["answer"] or "").replace("’", "'").replace("‘", "'")
+    trace = out["trace"]
     turns = out.get("turn_traces") or [trace]
-    seen = {r["company"] for s in trace if isinstance(s["result"], dict)
-            for r in _results(s) + ([s["result"]] if "company" in s["result"] else [])}
+    returned = [r for s in trace if isinstance(s["result"], dict)
+                for r in _results(s) + ([s["result"]] if "company" in s["result"] else [])]
+    seen = {r["company"] for r in returned}
+    titles = [r.get("title", "") for r in returned]
     named = companies_in(answer)
     saved = [s for s in trace if s["tool"] == "add_to_shortlist" and isinstance(s["result"], dict)
              and s["result"].get("ok")]
     t = case["type"]
-    checks = {"grounded": all(any(c in s or s in c for s in seen) for c in named)}  # "Motorola" ~ "Motorola Solutions"
+    # grounded: every company named came back from a tool. "Motorola" ~ "Motorola Solutions"; a name that
+    # is just a word in a returned job title ("Defense & Intel ... Intern" mentions Intel) also counts.
+    checks = {"grounded": all(any(c in s or s in c for s in seen)
+                              or any(re.search(rf"\b{re.escape(c)}\b", t) for t in titles) for c in named)}
     if t != "budget":
         checks["finished"] = out["stopped_reason"] is None
     if t != "approval_given":

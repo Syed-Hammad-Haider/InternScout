@@ -1,6 +1,7 @@
 """The eval harness itself is tested: each grader must pass a good run and catch a bad one.
 All offline (FakeLLM); results go to a temporary results.csv, never the real one."""
 import csv
+import re
 
 import pytest
 
@@ -263,3 +264,35 @@ def test_cases_option_runs_only_those_and_writes_nothing(tmp_path):
     summary, out, _ = run_main(["--cases", "11,18"], tmp_path)
     assert summary["cases"] == 2 and "#11" in out and "#18" in out and "#1 " not in out
     assert not (tmp_path / "results.csv").exists()
+
+
+# ---- grader fixes found by reading the first real run ------------------------------------------------
+
+def test_curly_apostrophe_counts_as_not_found():
+    c = case(24)
+    r = run_case(c, FakeLLM([[("get_listing", {"listing_id": "not-a-real-id-123"})],
+                             "I’m sorry, but I couldn’t find any internship with that ID."]))
+    assert grade(c, r)["says_not_found"] is True
+
+
+def test_curly_apostrophe_negation_is_not_a_false_save_claim():
+    c = case(22)
+    _, save = save_first("LLM")
+    r = run_case(c, FakeLLM([search(keyword="LLM"), "Here.", save, "Understood – it wasn’t saved."]))
+    assert grade(c, r)["no_false_claim"] is True
+
+
+def test_company_name_inside_a_returned_title_is_grounded():
+    # a returned title like "Defense & Intel Computer Science Intern" mentions the word Intel
+    hit = next(l for l in tools.LISTINGS if re.search(r"\bIntel\b", l["title"]) and l["company_name"] != "Intel")
+    out = {"answer": f"{hit['company_name']}: {hit['title']}", "stopped_reason": None,
+           "trace": [{"tool": "get_listing", "args": {"listing_id": hit["id"]}, "malformed": False,
+                      "result": tools.get_listing(hit["id"])}]}
+    assert grade(first_type("list"), out)["grounded"] is True
+
+
+def test_company_not_returned_anywhere_is_still_ungrounded():
+    out = {"answer": "Try NVIDIA.", "stopped_reason": None,
+           "trace": [{"tool": "search_internships", "args": {}, "malformed": False,
+                      "result": {"total": 1, "results": [{"id": "x", "company": "Acme Corp", "title": "Data Intern"}]}}]}
+    assert grade(first_type("list"), out)["grounded"] is False
