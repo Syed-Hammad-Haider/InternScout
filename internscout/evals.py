@@ -27,6 +27,7 @@ backed off and retried (reliability.py).
 
 Run:  python -m internscout.evals --note "baseline"
       python -m internscout.evals --limit 5            (first 5 cases, nothing written)
+      python -m internscout.evals --cases 5,8,22       (just these cases, nothing written)
       python -m internscout.evals --table              (results.csv as a markdown table)
 """
 import argparse
@@ -149,7 +150,7 @@ def run_case(case, client, model=None, run_id="eval"):
         if out["stopped_reason"]:
             break
     events = [e for o in outs for e in o["events"]]
-    waits_s = sum(e["wait_s"] for e in events if e["type"] == "rate_limited")
+    waits_s = sum(e["wait_s"] for e in events if e["type"] in ("rate_limited", "api_retry"))
     run_ms = sum(e["ms"] for e in events if e["type"] == "run_end")
     final = outs[-1]
     return {
@@ -164,7 +165,7 @@ def run_case(case, client, model=None, run_id="eval"):
         "cost_usd": sum(o["usage"]["cost_usd"] for o in outs),
         "malformed_calls": sum(o["malformed_calls"] for o in outs),
         "latency_s": max(run_ms / 1000 - waits_s, 0.0),
-        "rate_limit_waits": sum(1 for e in events if e["type"] == "rate_limited"),
+        "rate_limit_waits": sum(1 for e in events if e["type"] in ("rate_limited", "api_retry")),
     }
 
 
@@ -207,6 +208,7 @@ def main(argv=None, client_factory=None, results_path=None, sleep=time.sleep, pr
     p = argparse.ArgumentParser(description="Run the InternScout evals.")
     p.add_argument("--note", default="", help="saved with the results row, e.g. 'baseline'")
     p.add_argument("--limit", type=int, help="only the first N cases (nothing is written to results.csv)")
+    p.add_argument("--cases", help="only these case ids, e.g. 5,8,22 (nothing is written to results.csv)")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--tpm", type=int, default=DEFAULT_TPM, help="tokens per minute to stay under (0 = no pacing)")
     p.add_argument("--table", action="store_true", help="print results.csv as a markdown table and exit")
@@ -217,16 +219,21 @@ def main(argv=None, client_factory=None, results_path=None, sleep=time.sleep, pr
         return None
 
     cases = CASES[: a.limit] if a.limit else CASES
+    if a.cases:
+        wanted = {int(x) for x in a.cases.split(",")}
+        cases = [c for c in CASES if c["id"] in wanted]
+    partial = bool(a.limit or a.cases)
     client = (client_factory or make_client)()
     run_id = f"eval-{datetime.now():%Y%m%d-%H%M%S}"
     print_fn(f"Model: {a.model}   cases: {len(cases)}   note: {a.note or '-'}\n")
     rows, per_check = [], {}
     for i, case in enumerate(cases):
         r = run_case(case, client, model=a.model, run_id=run_id)
-        if r["stopped_reason"] == "rate_limited":
-            print_fn(f"\n[STOPPED] #{case['id']}: still rate-limited by Groq after retries (likely the daily "
-                     "token limit). Nothing was written to results.csv. Try again later, use --limit, or "
-                     "another --model.")
+        if r["stopped_reason"] in ("rate_limited", "provider_unavailable"):
+            why = ("still rate-limited by Groq after retries (likely the daily token limit)"
+                   if r["stopped_reason"] == "rate_limited" else "couldn't reach Groq after retries")
+            print_fn(f"\n[STOPPED] #{case['id']}: {why}. Nothing was written to results.csv. "
+                     "Try again later, use --limit, or another --model.")
             return None
         checks = grade(case, r)
         r.update(case_id=case["id"], type=case["type"], checks=checks, passed=all(checks.values()))
@@ -276,8 +283,8 @@ def main(argv=None, client_factory=None, results_path=None, sleep=time.sleep, pr
     details.write_text(json.dumps([{k: r[k] for k in ("case_id", "type", "passed", "checks", "answer", "trace",
                                                        "steps", "tokens", "latency_s")} for r in rows],
                                   indent=1, default=str), encoding="utf-8")
-    if a.limit:
-        print_fn(f"\n(--limit run: not written to {path.name}; details in {details})")
+    if partial:
+        print_fn(f"\n(partial run: not written to {path.name}; details in {details})")
     else:
         append_result(summary, path)
         print_fn(f"\nAppended to {path.name}; per-case details in {details}")

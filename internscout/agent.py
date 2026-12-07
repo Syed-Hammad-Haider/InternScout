@@ -22,7 +22,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from .approval import terminal_approve
-from .reliability import RateLimited, call_with_backoff
+from .reliability import ProviderUnavailable, RateLimited, call_with_backoff, provider_rejected_tool_call
 from .tools import TOOL_SCHEMAS, call_tool
 from .tracing import Tracer, format_trace
 
@@ -35,15 +35,16 @@ SYSTEM = (
     "Only add to the shortlist after the user explicitly confirms a specific listing. "
     "If a request is not about internships, say briefly that you only help with internship search."
 )
-MODEL = os.getenv("AGENT_MODEL", "llama-3.3-70b-versatile")
+MODEL = os.getenv("AGENT_MODEL", "openai/gpt-oss-120b")
 
-# USD per 1M tokens (input, output), from Groq's paid on-demand pricing; check groq.com/pricing.
+# USD per 1M tokens (input, output): Groq on-demand prices from console.groq.com/docs/models (Dec 2026).
 # On the free tier you pay nothing, but tracking the paid-equivalent cost shows what a run would cost.
 PRICES = {
-    "llama-3.3-70b-versatile": (0.59, 0.79),
-    "llama-3.1-8b-instant": (0.05, 0.08),
+    "openai/gpt-oss-120b": (0.33, 0.71),
+    "openai/gpt-oss-20b": (0.17, 0.36),
+    "qwen/qwen3.8-27b": (0.80, 4.00),
 }
-FALLBACK_PRICE = PRICES["llama-3.3-70b-versatile"]  # unknown model: assume the pricier one
+FALLBACK_PRICE = max(PRICES.values())  # unknown model: assume the priciest, so budgets stay safe
 
 
 @dataclass
@@ -105,6 +106,8 @@ STOP_MESSAGES = {
     "max_tokens": "I stopped because this request used its token budget ({total_tokens:,} tokens). Try a narrower question.",
     "max_cost": "I stopped because this request reached its cost limit (${cost_usd:.4f}). Try a narrower question.",
     "rate_limited": "Groq's rate limit is still being hit after {tries} tries. Please wait a minute and ask again.",
+    "provider_unavailable": "I couldn't reach the model after {tries} tries (connection or server error). "
+                            "Please check your connection and try again.",
 }
 
 
@@ -151,11 +154,31 @@ def run_agent(user_msg, client=None, history=None, budget=None, model=None, trac
             resp = call_with_backoff(
                 lambda: client.chat.completions.create(model=usage.model, messages=messages, tools=TOOL_SCHEMAS,
                                                        temperature=0),
-                on_wait=lambda attempt, wait: tracer.log("rate_limited", step=usage.steps + 1, attempt=attempt,
-                                                         wait_s=round(wait, 2)),
+                on_wait=lambda attempt, wait, why: tracer.log("rate_limited" if why == "rate_limited" else "api_retry",
+                                                              step=usage.steps + 1, attempt=attempt,
+                                                              wait_s=round(wait, 2), reason=why),
                 sleep=_sleep)
         except RateLimited as e:
             return finish(STOP_MESSAGES["rate_limited"].format(tries=e.tries), stopped_reason="rate_limited")
+        except ProviderUnavailable as e:
+            return finish(STOP_MESSAGES["provider_unavailable"].format(tries=e.tries),
+                          stopped_reason="provider_unavailable")
+        except Exception as e:
+            rejected = provider_rejected_tool_call(e)
+            if rejected is None:
+                raise
+            # Groq refused the model's tool call (it didn't match the schema). Like any bad tool call:
+            # count it as malformed, tell the model what was wrong, and let it try again. It uses a step.
+            name, detail = rejected
+            usage.steps += 1
+            err = (f"Your {name} call was rejected before it ran: {detail[:400]}. "
+                   "Leave out optional arguments you don't need instead of sending null, and call again.")
+            trace.append({"tool": name, "args": None, "result": {"error": err}, "malformed": True, "ms": _ms(t0),
+                          "result_chars": len(err), "attempts": 0, "approved": None})
+            tracer.log("tool", step=usage.steps, tool=name, args=None, result_chars=len(err), ms=_ms(t0),
+                       malformed=True, attempts=0, retry_errors=[], error=err, rejected_by="provider")
+            messages.append({"role": "user", "content": f"[tool error] {err}"})
+            continue
         p_tok, c_tok = usage.add(resp)
         msg = resp.choices[0].message
         tracer.log("model", step=usage.steps, ms=_ms(t0), prompt_tokens=p_tok, completion_tokens=c_tok,

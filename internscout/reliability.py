@@ -5,11 +5,13 @@ more. If it fails again, the model gets a polite error message instead of the ap
 Invalid arguments are NOT retried here: retrying the same bad input can't help, so the
 model gets the validation error and has to fix the call itself (see tools.call_tool).
 
-Groq 429 (rate limit): wait and try again, up to RATE_LIMIT_TRIES calls in total. The wait
+Groq 429 (rate limit), dropped connections, timeouts and 5xx server errors: wait and try
+again, up to RATE_LIMIT_TRIES calls in total. The wait
 is Groq's `retry-after` header when it sends one, otherwise 2s, 4s, 8s, ... plus a little
 random jitter, capped at MAX_WAIT_S.
 """
 import random
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -34,6 +36,14 @@ class RateLimited(Exception):
 
     def __init__(self, tries):
         super().__init__(f"rate limited after {tries} tries")
+        self.tries = tries
+
+
+class ProviderUnavailable(Exception):
+    """Connection errors, timeouts or 5xx from the LLM provider after every retry."""
+
+    def __init__(self, tries, cause):
+        super().__init__(f"LLM provider unavailable after {tries} tries: {type(cause).__name__}")
         self.tries = tries
 
 
@@ -65,6 +75,17 @@ def status_code(exc):
     return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
 
 
+def provider_rejected_tool_call(exc):
+    """Groq checks tool calls against our JSON schema itself and answers 400 when they don't
+    match (e.g. the model sent null for an optional field). That is a malformed tool call by
+    the model, not a crash: returns (tool_name, message), or None for any other error."""
+    text = str(exc)
+    if status_code(exc) != 400 or not re.search(r"tool call validation failed|tool_use_failed", text, re.I):
+        return None
+    m = re.search(r"for tool ([A-Za-z_][\w-]*)", text)
+    return (m.group(1) if m else "unknown"), text
+
+
 def retry_after_s(exc):
     headers = getattr(getattr(exc, "response", None), "headers", None) or {}
     try:
@@ -82,18 +103,31 @@ def backoff_wait(attempt, exc=None):
     return min(wait + random.uniform(0, wait * 0.25), MAX_WAIT_S)
 
 
+TRANSIENT_ERRORS = ("APIConnectionError", "APITimeoutError")  # openai SDK names (no import needed)
+
+
+def is_transient(exc):
+    """A dropped connection, a timeout or a server error (5xx): worth waiting and trying again."""
+    code = status_code(exc)
+    if isinstance(code, int) and code >= 500:
+        return True
+    return type(exc).__name__ in TRANSIENT_ERRORS or isinstance(exc, (ConnectionError, TimeoutError))
+
+
 def call_with_backoff(fn, on_wait=None, sleep=time.sleep, tries=None):
-    """Call fn(); on a 429 wait and try again. Other errors are raised unchanged."""
+    """Call fn(). On a 429, a dropped connection, a timeout or a 5xx: wait and try again.
+    Other errors (bad key, bad request...) are raised unchanged, since retrying can't fix them."""
     tries = RATE_LIMIT_TRIES if tries is None else tries
     for attempt in range(1, tries + 1):
         try:
             return fn()
         except Exception as e:
-            if status_code(e) != 429:
+            limited = status_code(e) == 429
+            if not limited and not is_transient(e):
                 raise
             if attempt == tries:
-                raise RateLimited(tries) from e
+                raise (RateLimited(tries) if limited else ProviderUnavailable(tries, e)) from e
             wait = backoff_wait(attempt, e)
             if on_wait:
-                on_wait(attempt, wait)
+                on_wait(attempt, wait, "rate_limited" if limited else type(e).__name__)
             sleep(wait)

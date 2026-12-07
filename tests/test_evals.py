@@ -182,7 +182,7 @@ def test_bad_args_recovered_passes_and_is_counted():
 @pytest.mark.parametrize("cid", [28, 29, 30])
 def test_budget_case_stops_as_expected(cid):
     c = case(cid)
-    r = run_case(c, FakeLLM([search(keyword="AI")] * 3, usage=(1000, 50)), model="llama-3.3-70b-versatile")
+    r = run_case(c, FakeLLM([search(keyword="AI")] * 3, usage=(1000, 50)), model="openai/gpt-oss-120b")
     assert r["stopped_reason"] == c["expect_stop"]
     assert all(grade(c, r).values())
 
@@ -257,3 +257,9 @@ def test_table_prints_results_csv_as_markdown(tmp_path):
     lines = out.splitlines()
     assert lines[0].startswith("| Run | Model |") and lines[1].startswith("|---|")
     assert "baseline" in lines[2]
+
+
+def test_cases_option_runs_only_those_and_writes_nothing(tmp_path):
+    summary, out, _ = run_main(["--cases", "11,18"], tmp_path)
+    assert summary["cases"] == 2 and "#11" in out and "#18" in out and "#1 " not in out
+    assert not (tmp_path / "results.csv").exists()

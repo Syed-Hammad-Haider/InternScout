@@ -12,7 +12,7 @@ SEARCH = ("search_internships", {"keyword": "AI", "limit": 3})
 
 def run_two_steps():
     return run_agent("AI internships?", client=FakeLLM([[SEARCH], "Here they are."], usage=(1000, 50)),
-                     model="llama-3.3-70b-versatile")
+                     model="openai/gpt-oss-120b")
 
 
 def test_one_file_per_run_in_the_trace_dir(trace_tmp):
@@ -38,7 +38,7 @@ def test_model_events_have_ms_tokens_and_cost():
     for m in model:
         assert m["ms"] >= 0
         assert (m["prompt_tokens"], m["completion_tokens"]) == (1000, 50)
-        assert m["cost_usd"] == pytest.approx((1000 * 0.59 + 50 * 0.79) / 1e6)
+        assert m["cost_usd"] == pytest.approx((1000 * 0.33 + 50 * 0.71) / 1e6)
     assert model[1]["answer_chars"] == len("Here they are.")
 
 
@@ -78,7 +78,7 @@ def test_custom_tracer_is_used(tmp_path):
 def test_readable_format():
     text = tracing.format_trace(run_two_steps()["events"])
     lines = text.splitlines()
-    assert lines[0].startswith("run ") and "model=llama-3.3-70b-versatile" in lines[0]
+    assert lines[0].startswith("run ") and "model=openai/gpt-oss-120b" in lines[0]
     assert "Q: AI internships?" in text
     assert "-> search_internships" in text
     assert 'search_internships({"keyword": "AI", "limit": 3})' in text

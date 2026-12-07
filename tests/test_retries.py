@@ -158,3 +158,59 @@ def test_real_client_does_not_retry_on_its_own(monkeypatch):
     pytest.importorskip("openai")
     monkeypatch.setenv("GROQ_API_KEY", "test-key-not-real")
     assert agent.make_client().max_retries == 0   # our backoff is the only retry, so it's traced
+
+
+# ---- Groq rejects a tool call (400 tool validation) -----------------------------------------------
+
+def test_provider_rejected_tool_call_is_malformed_not_a_crash():
+    from internscout.fake_llm import FakeToolValidationError
+    fake = FakeLLM([FakeToolValidationError(), [("search_internships", {"keyword": "AI"})], "Found some."])
+    out = run_agent("AI internships?", client=fake)
+    assert out["answer"] == "Found some." and out["stopped_reason"] is None
+    assert out["malformed_calls"] == 1
+    assert out["trace"][0]["malformed"] is True and out["trace"][0]["tool"] == "search_internships"
+    feedback = fake.requests[1]["messages"][-1]
+    assert feedback["role"] == "user" and "instead of sending null" in feedback["content"]
+    ev = [e for e in out["events"] if e["type"] == "tool"]
+    assert ev[0]["rejected_by"] == "provider"
+
+
+def test_repeated_provider_rejections_stop_at_the_step_limit():
+    from internscout.agent import Budget
+    from internscout.fake_llm import FakeToolValidationError
+    fake = FakeLLM([FakeToolValidationError()] * 5)
+    out = run_agent("x", client=fake, budget=Budget(max_steps=3))
+    assert out["stopped_reason"] == "max_steps" and out["malformed_calls"] == 3
+
+
+def test_other_400_errors_still_raise():
+    class BadRequest(Exception):
+        status_code = 400
+    with pytest.raises(BadRequest):
+        run_agent("x", client=FakeLLM([BadRequest("context length exceeded"), "never"]))
+
+
+# ---- connection errors, timeouts, 5xx ---------------------------------------------------------------
+
+class APIConnectionError(Exception):  # same name as the openai SDK's class
+    pass
+
+
+class ServerError(Exception):
+    status_code = 503
+
+
+@pytest.mark.parametrize("err", [APIConnectionError("Connection error."), ServerError("overloaded"),
+                                 TimeoutError("read timed out")])
+def test_transient_error_then_success(waits, err):
+    out = run_agent("x", client=FakeLLM([err, "Back."]))
+    assert out["answer"] == "Back." and out["stopped_reason"] is None and len(waits) == 1
+    ev = [e for e in out["events"] if e["type"] == "api_retry"]
+    assert len(ev) == 1 and ev[0]["reason"] == type(err).__name__
+
+
+def test_provider_down_every_time_stops_cleanly(waits):
+    tries = reliability.RATE_LIMIT_TRIES
+    out = run_agent("x", client=FakeLLM([APIConnectionError("down")] * tries))
+    assert out["stopped_reason"] == "provider_unavailable" and "couldn't reach the model" in out["answer"]
+    assert len(waits) == tries - 1

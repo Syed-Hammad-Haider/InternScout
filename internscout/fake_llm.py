@@ -20,6 +20,16 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 
+class FakeToolValidationError(Exception):
+    """Looks like Groq's 400 when a tool call doesn't match the schema (e.g. null for an optional field)."""
+    status_code = 400
+
+    def __init__(self, tool="search_internships"):
+        super().__init__(f"Error code: 400 - Tool call validation failed: tool call validation failed: "
+                         f"parameters for tool {tool} did not match schema: errors: "
+                         f"[`/keyword`: expected string, but got null]")
+
+
 class FakeRateLimitError(Exception):
     """Looks like openai.RateLimitError to our code: status_code 429 and optional retry-after header."""
     status_code = 429

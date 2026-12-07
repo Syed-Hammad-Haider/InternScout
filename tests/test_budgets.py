@@ -14,13 +14,13 @@ def looping_model(n=20, usage=(100, 20)):
 
 
 def test_usage_is_reported_on_a_normal_run():
-    out = run_agent("x", client=FakeLLM([SEARCH, "done"], usage=(1000, 200)), model="llama-3.3-70b-versatile")
+    out = run_agent("x", client=FakeLLM([SEARCH, "done"], usage=(1000, 200)), model="openai/gpt-oss-120b")
     assert out["stopped_reason"] is None
     assert out["usage"]["steps"] == 2
     assert out["usage"]["prompt_tokens"] == 2000
     assert out["usage"]["completion_tokens"] == 400
     assert out["usage"]["total_tokens"] == 2400
-    assert out["usage"]["cost_usd"] == pytest.approx((2000 * 0.59 + 400 * 0.79) / 1e6)
+    assert out["usage"]["cost_usd"] == pytest.approx((2000 * 0.33 + 400 * 0.71) / 1e6)
 
 
 def test_step_budget():
@@ -42,20 +42,20 @@ def test_token_budget_stops_before_the_next_call():
 
 
 def test_cost_budget():
-    # 70b model: 1M prompt tokens = $0.59, so 10,000 prompt tokens = $0.0059 per call
+    # gpt-oss-120b: 1M prompt tokens = $0.33, so 10,000 prompt tokens = $0.0033 per call
     fake = looping_model(usage=(10_000, 0))
-    out = run_agent("x", client=fake, model="llama-3.3-70b-versatile",
-                    budget=Budget(max_steps=20, max_tokens=10**9, max_cost_usd=0.01))
+    out = run_agent("x", client=fake, model="openai/gpt-oss-120b",
+                    budget=Budget(max_steps=20, max_tokens=10**9, max_cost_usd=0.005))
     assert out["stopped_reason"] == "max_cost"
-    assert len(fake.requests) == 2           # $0.0059, then $0.0118 -> over
-    assert out["usage"]["cost_usd"] == pytest.approx(0.0118)
-    assert "cost limit ($0.0118)" in out["answer"]
+    assert len(fake.requests) == 2           # $0.0033, then $0.0066 -> over
+    assert out["usage"]["cost_usd"] == pytest.approx(0.0066)
+    assert "cost limit ($0.0066)" in out["answer"]
 
 
 def test_cheaper_model_gets_further_on_the_same_cost_budget():
     budget = Budget(max_steps=20, max_tokens=10**9, max_cost_usd=0.01)
-    big = run_agent("x", client=looping_model(usage=(10_000, 0)), model="llama-3.3-70b-versatile", budget=budget)
-    small = run_agent("x", client=looping_model(usage=(10_000, 0)), model="llama-3.1-8b-instant", budget=budget)
+    big = run_agent("x", client=looping_model(usage=(10_000, 0)), model="openai/gpt-oss-120b", budget=budget)
+    small = run_agent("x", client=looping_model(usage=(10_000, 0)), model="openai/gpt-oss-20b", budget=budget)
     assert small["usage"]["steps"] > big["usage"]["steps"]
 
 

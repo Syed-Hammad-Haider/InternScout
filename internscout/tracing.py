@@ -76,6 +76,8 @@ def format_trace(events):
             lines.append(f"      approval  {e['tool']}: {'APPROVED' if e['approved'] else 'DECLINED'} by user")
         elif t == "rate_limited":
             lines.append(f"      429 rate limited (try {e['attempt']}), waiting {e['wait_s']:.1f} s")
+        elif t == "api_retry":
+            lines.append(f"      {e['reason']} (try {e['attempt']}), waiting {e['wait_s']:.1f} s")
         elif t == "run_end":
             u = e["usage"]
             lines.append(f"  end: {u['steps']} steps, {u['total_tokens']:,} tok, ${u['cost_usd']:.5f}, "
