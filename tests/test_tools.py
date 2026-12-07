@@ -30,11 +30,17 @@ def test_keyword_is_whole_word():
         assert re.search(r"\bAI\b", f"{r['title']} {r['company']}", re.I)
 
 
-def test_state_name_finds_everything_the_abbreviation_finds():
-    # "Texas" also matches listings whose location is just "Texas", which "TX" misses
+def test_state_name_and_abbreviation_find_the_same_listings():
+    # includes listings whose location is just "Texas" (no ", TX")
     def ids(loc):
         return {l["id"] for l in tools.LISTINGS if tools._matches(l, location=loc)}
-    assert ids("TX") and ids("TX") <= ids("Texas")
+    assert ids("TX") and ids("TX") == ids("Texas") == ids("texas")
+    assert ids("CA") == ids("California")
+
+
+def test_two_letter_words_are_not_states_by_accident():
+    assert not tools._loc_match("TX", "Boston, MA")
+    assert tools._loc_match("TX", "Remote in Texas")
 
 
 def test_city_aliases_are_cleaned():
@@ -65,3 +71,11 @@ def test_shortlist_saves_when_confirmed():
 def test_every_tool_has_a_schema():
     names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
     assert names == set(tools.TOOLS)
+
+
+def test_short_queries_match_whole_words_only():
+    assert not tools._loc_match("CA", "Chicago, IL")
+    assert not tools._loc_match("CA", "Toronto, ON, Canada")
+    assert not tools._loc_match("CA", "Cary, NC")
+    assert tools._loc_match("CA", "San Jose, CA")
+    assert tools._loc_match("new york", "New York, NY")

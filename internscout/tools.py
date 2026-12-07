@@ -38,12 +38,22 @@ def _is_remote(l):
     return any("remote" in loc.lower() for loc in l["locations"])
 
 
+STATE_NAMES = {abbr: name for name, abbr in STATES.items()}
+
+
 def _loc_match(query, loc):
+    """'Texas' and 'TX' find the same listings: 'Austin, TX', 'Texas', 'Remote in Texas'.
+    Whole words only, so 'CA' doesn't match 'Chicago', 'Cary' or 'Canada'."""
     q, loc = query.lower().strip(), loc.lower()
-    if q in loc:
+    if not q:
         return True
-    abbr = STATES.get(q) or (q.upper() if len(q) == 2 else None)  # "Texas" or "TX"
-    return bool(abbr) and loc.endswith(", " + abbr.lower())
+    if re.search(rf"\b{re.escape(q)}\b", loc):
+        return True
+    abbr = STATES.get(q) or (q.upper() if len(q) == 2 else None)
+    if not abbr:
+        return False
+    full = STATE_NAMES.get(abbr.upper())
+    return loc.endswith(", " + abbr.lower()) or (full is not None and re.search(rf"\b{full}\b", loc) is not None)
 
 
 def _matches(l, keyword="", location="", remote_only=False, posted_within_days=None, category=""):
