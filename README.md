@@ -4,13 +4,13 @@ An AI agent that answers questions about **~2,400 real, active Summer 2027 US in
 
 It's built from scratch, without an agent framework. That way each production concern is a small piece of code you can read and test: tool calling, input validation, budgets, tracing, retries, human approval, an MCP server, and an evaluation harness.
 
-- **Agent loop** with tool calling (Groq, Llama 3.3 70B, through the OpenAI SDK)
+- **Agent loop** with tool calling (Groq, `openai/gpt-oss-20b`, through the OpenAI SDK)
 - **Guardrails:** Pydantic-validated tool inputs, per-run step/token/cost budgets, human approval before any side effect
 - **Reliability:** tool timeouts with one retry, backoff on HTTP 429
 - **Observability:** every model and tool call traced to JSONL
 - **MCP server** exposing the same tools to Claude Desktop or any MCP client
 - **Evals:** 30 cases graded against answers computed from the data, results tracked in `results.csv`
-- 208 offline tests: a fake LLM stands in for Groq, and any network access fails the test
+- 220 offline tests: a fake LLM stands in for Groq, and any network access fails the test
 
 ![Claude Desktop using the InternScout MCP tools](docs/mcp-claude-desktop.png)
 
@@ -20,7 +20,7 @@ It's built from scratch, without an agent framework. That way each production co
 flowchart LR
     U["You: terminal chat / CLI"] --> A["Agent loop<br/>agent.py"]
     C["Claude Desktop<br/>(any MCP client)"] --> M["MCP server<br/>mcp_server.py"]
-    A <-->|"messages + tool schemas<br/>429: back off, retry"| G[("Groq<br/>Llama 3.3 70B")]
+    A <-->|"messages + tool schemas<br/>429: back off, retry"| G[("Groq<br/>gpt-oss-20b")]
     A --- B{{"Budget per run<br/>steps / tokens / cost"}}
     A --> CT["call_tool()"]
     M --> CT
@@ -50,8 +50,22 @@ The result goes back to the model, and this repeats until the model answers or a
 From `results.csv`, the 30 cases in [`eval_cases.json`](internscout/data/eval_cases.json) (regenerate this table with `python -m internscout.evals --table`):
 
 <!-- results:start -->
-_No evaluation run recorded yet._
+| Run | Model | Cases | Task success % | Grounded % | Malformed calls % | Avg steps | p50 latency (s) | p95 latency (s) | Cost / 100 runs ($) | Note |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-07 09:21 | openai/gpt-oss-20b | 30 | 76.7 | 96.7 | 0.0 | 2.07 | 1.17 | 2.49 | 0.0401 | final |
+| 2026-12-07 09:35 | openai/gpt-oss-20b | 30 | 86.7 | 100.0 | 0.0 | 2.10 | 1.05 | 2.69 | 0.0418 | final (grader fixes) |
 <!-- results:end -->
+
+**About these two rows.** Both are complete 30-case runs on `openai/gpt-oss-20b`.
+- The first run's failures were read one by one. Two of them were bugs in the grader, not the model:
+  - **#24:** the model's "couldn’t find" used a curly apostrophe, which the grader didn't recognise.
+  - **#8:** "Intel" appeared as a word inside a returned job title, so the grader thought it was an invented company.
+- Both grader bugs were fixed with tests, and the eval was run again. The first row is kept as recorded.
+- The model's answers also vary a little from run to run: #6 failed in the first run and passed in the second.
+
+**What still fails (4/30).** All four are the same model mistake: adding a `category` filter the user didn't ask for. For example, "How many AI engineer internships are open?" was searched as `keyword="AI engineer", category="AI/ML/Data"`, which found 26 instead of the true 61. In #2 the model also dropped the word "software". The next thing to try is a clearer tool description for `category` ("only when the user names a category").
+
+**Why gpt-oss-20b.** Groq retired Llama 3.3 70B. A first attempt with `openai/gpt-oss-120b` used up its free-tier allowance of 200,000 tokens per day, because the model spends many tokens on hidden reasoning. The final runs therefore use the 20B model.
 
 **What the cases test:**
 - exact counts and relevant lists (the correct answers are computed from the data)
@@ -90,7 +104,7 @@ python -m internscout.agent "How many remote AI internships are there?"
 python -m internscout.agent --trace --max-tokens 4000 "AI internships in Texas"
 python -m internscout.tracing           # print the newest saved trace
 
-pytest                                  # 208 offline tests, no API key needed
+pytest                                  # 220 offline tests, no API key needed
 python -m internscout.evals --note "my change"     # full eval, appends to results.csv
 python -m internscout.evals --limit 5               # quick check, writes nothing
 python -m internscout.refresh_data      # optional: pull the latest listings
@@ -123,7 +137,11 @@ python -m internscout.refresh_data      # optional: pull the latest listings
    ```
 4. Quit Claude Desktop completely (including from the system tray) and reopen it. Ask: *"Find remote AI internships"*.
 
-**Saving to the shortlist** asks you yes/no through MCP *elicitation*, a form the client shows. If the client doesn't support elicitation, the save fails and nothing is saved.
+**Saving to the shortlist** asks you yes/no through MCP *elicitation*, a form the client shows. If the client doesn't support elicitation, the save fails and nothing is saved. In testing (December 2026), the Claude desktop app couldn't show the form, so the save was refused, as designed:
+
+![The Claude app can't show the approval form, so add_to_shortlist refuses and nothing is saved](docs/mcp-approval-refused.png)
+
+A model setting `confirmed=true` is not treated as the user's consent. To save, use the terminal chat, where the y/N prompt works. The read-only tools (search, details, `score_fit`) work in any MCP client.
 
 **If the tools don't show up:** check the server log. On Windows it's `%APPDATA%\Claude\logs\mcp-server-internscout.log`; on macOS it's `~/Library/Logs/Claude/`. You can also test the server alone with `npx @modelcontextprotocol/inspector .venv\Scripts\python.exe -m internscout.mcp_server`.
 
@@ -141,7 +159,7 @@ python -m internscout.refresh_data      # optional: pull the latest listings
 | `internscout/mcp_server.py` | The MCP server (stdio) over the same `call_tool`. |
 | `internscout/evals.py` + `data/eval_cases.json` | 30 eval cases, graders, metrics, `results.csv`. |
 | `internscout/fake_llm.py` | A scripted stand-in for the Groq client, so tests run offline and give the same result every time. |
-| `tests/` | 208 pytest tests. Network access, keyboard input and writes to the real `traces/` are blocked. |
+| `tests/` | 220 pytest tests. Network access, keyboard input and writes to the real `traces/` are blocked. |
 
 ## Design choices and trade-offs
 
@@ -170,4 +188,4 @@ python -m internscout.refresh_data      # optional: pull the latest listings
 - **Timeouts:** a timed-out tool thread can't be killed in Python, so it finishes in the background. That's fine for in-memory tools.
 - **The shortlist is in memory,** so it's lost when the process exits.
 - **The free tier is slow for evals.** They're paced to about 6,000 tokens per minute, and the daily token limit can stop a full run, in which case nothing is recorded.
-- **MCP approval needs elicitation support** from the client. Without it, saving fails safely.
+- **MCP approval needs elicitation support** from the client. The Claude desktop app didn't support it when tested, so saving works only from the terminal chat; over MCP it fails safely.

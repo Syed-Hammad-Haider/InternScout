@@ -222,8 +222,9 @@ def main(argv=None, client_factory=None, results_path=None, sleep=time.sleep, pr
     a = p.parse_args(argv)
     path = Path(results_path or RESULTS_PATH)
     if a.table:
-        print_fn(results_table(path) if path.exists() else "No results.csv yet.")
-        return None
+        table = results_table(path) if path.exists() else "No results.csv yet."
+        print_fn(table)
+        return table
 
     cases = CASES[: a.limit] if a.limit else CASES
     if a.cases:
